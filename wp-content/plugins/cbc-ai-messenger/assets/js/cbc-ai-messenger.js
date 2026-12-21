@@ -1,181 +1,438 @@
-(function($){
-  // Utility: detect small screen
-  function isMobile(){ try { return window.innerWidth <= 768; } catch(e){ return false; } }
+(function ($) {
+    const CBCAIChat = {
+        elements: {},
+        isMobile: function () {
+            try {
+                return window.innerWidth <= 768;
+            } catch (e) {
+                return false;
+            }
+        },
 
-  // Message append logic (unchanged core)
-  function addMsg($panel, who, text){
-    var $log = $panel.find('.cbc-ai-log');
-    var $div = $('<div/>').addClass('cbc-ai-msg ' + (who === 'user' ? 'cbc-ai-user' : 'cbc-ai-bot'));
-    if (who === 'user') { $div.text(text); } else { $div.html(text); }
-    $log.append($div); $log.scrollTop($log[0].scrollHeight);
-  }
+        ui: {
+            addMsg: function (who, text) {
+                const { $log, $convoLabel } = CBCAIChat.elements;
+                const $div = $('<div/>').addClass('cbc-ai-msg ' + (who === 'user' ? 'cbc-ai-user' : 'cbc-ai-bot'));
+                if (who === 'user') {
+                    $div.text(text);
+                } else {
+                    $div.html(text);
+                }
+                $log.append($div);
+                $log.scrollTop($log[0].scrollHeight);
+                $log.removeClass('hidden').addClass('block flex');
+                $convoLabel.removeClass('hidden').addClass('block');
 
-  function escapeHtml(str){ return String(str).replace(/[&<>"']/g, function(s){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[s]); }); }
+                CBCAIChat.history.append({ who: who, text: text });
+            },
 
-  // Backdrop helpers (mobile)
-  function ensureBackdrop(){ if ($('#cbc-ai-backdrop').length) return; $('body').append('<div id="cbc-ai-backdrop" class="fixed inset-0 bg-black/50 z-[9998]"></div>'); }
-  function removeBackdrop(){ $('#cbc-ai-backdrop').remove(); }
+            escapeHtml: function (str) {
+                return String(str).replace(/[&<>"']/g, function (s) {
+                    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;' }[s]);
+                });
+            },
 
-  // Fullscreen apply/remove on mobile
-  function applyMobileFullscreen($container, $panel){
-    if (!$container.hasClass('cbc-ai-mobile-open')){
-      $container.addClass('cbc-ai-mobile-open');
-      ensureBackdrop();
-      try { document.body.classList.add('cbc-ai-scroll-locked'); } catch(e){}
-    }
-  }
-  function removeMobileFullscreen($container){
-    if ($container.hasClass('cbc-ai-mobile-open')){
-      $container.removeClass('cbc-ai-mobile-open');
-      removeBackdrop();
-      try { document.body.classList.remove('cbc-ai-scroll-locked'); } catch(e){}
-    }
-  }
+            updateIcons: function (isCollapsed) {
+                const toggle = CBCAIChat.elements.toggle;
+                if (!toggle) return;
+                const arrow = toggle.querySelector('.cbc-ai-icon-expanded');
+                const robot = toggle.querySelector('.cbc-ai-icon-collapsed');
 
-  // Show / hide user info (name/email) once first submission succeeds
-  function showUserInfo($panel, name, email){
-    var $userInfo = $panel.find('.cbc-ai-user-info');
-    $userInfo.html('<div class="flex items-center justify-between w-full"><div><strong>' + escapeHtml(name) + '</strong> <span class="text-xs text-gray-600">&lt;' + escapeHtml(email) + '&gt;</span></div><button type="button" class="cbc-ai-edit-user text-xs text-blue-600 underline">Change</button></div>');
-    $userInfo.removeClass('hidden');
-    $panel.find('.cbc-ai-contact-fields').addClass('hidden');
-  }
-  function hideUserInfo($panel){
-    var $ui = $panel.find('.cbc-ai-user-info');
-    $ui.addClass('hidden').empty();
-    $panel.find('.cbc-ai-contact-fields').removeClass('hidden');
-  }
+                if (isCollapsed) {
+                    if (arrow) arrow.classList.add('hidden');
+                    if (robot) robot.classList.remove('hidden');
+                } else {
+                    if (robot) robot.classList.add('hidden');
+                    if (arrow) arrow.classList.remove('hidden');
+                }
+            },
 
-  function showFieldError($panel, message){
-    var $area = $panel.find('.cbc-ai-contact-fields'); if(!$area.length) return;
-    var $err = $('<div/>').addClass('cbc-ai-field-error text-sm text-red-600 mt-1').text(message);
-    $area.append($err); setTimeout(function(){ $err.fadeOut(180, function(){ $err.remove(); }); }, 2800);
-  }
+            showFieldError: function (message) {
+                const { $contactFields } = CBCAIChat.elements;
+                if (!$contactFields.length) return;
+                const $err = $('<div/>').addClass('cbc-ai-field-error text-sm text-red-600 mt-1').text(message);
+                $contactFields.append($err);
+                setTimeout(function () {
+                    $err.fadeOut(180, function () { $err.remove(); });
+                }, 2800);
+            },
 
-  // Toggle logic replicating floating-sidebar-container style
-  function initChatWidget(){
-    var $container = $('#cbc-ai-chat-container');
-    var $toggle = $('#cbc-ai-chat-toggle');
-    var $panel = $('#cbc-ai-chat-panel');
-    if(!$container.length || !$toggle.length || !$panel.length) return;
+            setProcessing: function (isProcessing) {
+                const { $form, $typing } = CBCAIChat.elements;
+                const $btn = $form.find('.cbc-ai-send');
+                $btn.prop('disabled', isProcessing).text(isProcessing ? '...' : 'Send');
+                if ($typing && $typing.length) {
+                    $typing.toggleClass('hidden', !isProcessing);
+                }
+            },
 
-    var stateKey = 'cbc_ai_chat_collapsed';
-    // Migrate legacy key (cbc_ai_open) if present
-    try {
-      var legacy = localStorage.getItem('cbc_ai_open');
-      if (legacy !== null && localStorage.getItem(stateKey) === null) {
-        // legacy: '1' meant open previously; collapsed is inverse
-        localStorage.setItem(stateKey, legacy === '1' ? '0' : '1');
-      }
-    } catch(e){}
+            mobile: {
+                ensureBackdrop: function () {
+                    if ($('#cbc-ai-backdrop').length) {
+                        window.requestAnimationFrame(function () {
+                            $('#cbc-ai-backdrop').addClass('is-visible');
+                        });
+                        return;
+                    }
+                    $('body').append('<div id="cbc-ai-backdrop" class="fixed inset-0 bg-black/50 z-[9998]"></div>');
+                    window.requestAnimationFrame(function () {
+                        $('#cbc-ai-backdrop').addClass('is-visible');
+                    });
+                },
+                removeBackdrop: function () {
+                    const $backdrop = $('#cbc-ai-backdrop');
+                    if (!$backdrop.length) return;
+                    $backdrop.removeClass('is-visible');
+                    setTimeout(function () {
+                        $('#cbc-ai-backdrop').remove();
+                    }, 240);
+                },
+                applyFullscreen: function () {
+                    const { container } = CBCAIChat.elements;
+                    if (!container.classList.contains('cbc-ai-mobile-open')) {
+                        container.classList.add('cbc-ai-mobile-open');
+                        this.ensureBackdrop();
+                        try { document.body.classList.add('cbc-ai-scroll-locked'); } catch (e) { }
+                    }
+                },
+                removeFullscreen: function () {
+                    const { container } = CBCAIChat.elements;
+                    if (container.classList.contains('cbc-ai-mobile-open')) {
+                        container.classList.remove('cbc-ai-mobile-open');
+                        this.removeBackdrop();
+                        try { document.body.classList.remove('cbc-ai-scroll-locked'); } catch (e) { }
+                    }
+                }
+            }
+        },
 
-    var collapsed = false;
-    try { collapsed = localStorage.getItem(stateKey) === '1'; } catch(e){}
-    if (collapsed){
-      $container.addClass('collapsed');
-      $toggle.attr('aria-expanded','false');
-    } else {
-      $toggle.attr('aria-expanded','true');
-    }
-    updateIcons($toggle, collapsed);
+        history: {
+            key: 'cbc_ai_chat_history',
+            fallbackIntroText: 'Hello, I am Sprout. Sprout represents the bridge between laboratory research and field-ready innovation--an intelligent starting point where data germinates into actionable agricultural knowledge.',
+            getIntroText: function () {
+                const statements = CBCAI && Array.isArray(CBCAI.openingStatements) ? CBCAI.openingStatements.filter(Boolean) : [];
+                if (statements.length) {
+                    return statements[Math.floor(Math.random() * statements.length)];
+                }
+                return (CBCAI && CBCAI.introMessage) || this.fallbackIntroText;
+            },
+            get: function () {
+                try {
+                    const stored = localStorage.getItem(this.key);
+                    return stored ? JSON.parse(stored) : [];
+                } catch (e) { return []; }
+            },
+            save: function (history) {
+                try { localStorage.setItem(this.key, JSON.stringify(history)); } catch (e) { }
+            },
+            renderIntro: function () {
+                const { $log, $convoLabel } = CBCAIChat.elements;
+                $log.empty();
+                $('<div/>').addClass('cbc-ai-msg cbc-ai-bot').text(this.getIntroText()).appendTo($log);
+                $log.removeClass('hidden').addClass('block flex');
+                $convoLabel.addClass('hidden');
+            },
+            append: function (entry) {
+                const history = this.get();
+                history.push(entry);
+                this.save(history);
+            },
+            clear: function () {
+                try { localStorage.removeItem(this.key); } catch (e) { }
+                this.renderIntro();
+            },
+            restore: function () {
+                const history = this.get();
+                const { $log, $convoLabel } = CBCAIChat.elements;
+                if (history.length > 0) {
+                    $log.empty();
+                    history.forEach(item => {
+                        const $div = $('<div/>').addClass('cbc-ai-msg ' + (item.who === 'user' ? 'cbc-ai-user' : 'cbc-ai-bot'));
+                        if (item.who === 'user') {
+                            $div.text(item.text);
+                        } else {
+                            $div.html(item.text);
+                        }
+                        $log.append($div);
+                    });
+                    $log.removeClass('hidden').addClass('block flex');
+                    $convoLabel.removeClass('hidden').addClass('block');
+                    $log.scrollTop($log[0].scrollHeight);
+                } else {
+                    this.renderIntro();
+                }
+            }
+        },
 
-    // Apply mobile fullscreen if open on load
-    if (!collapsed && isMobile()) { applyMobileFullscreen($container, $panel); }
+        user: {
+            nameKey: 'cbc_ai_user_name',
+            emailKey: 'cbc_ai_user_email',
+            getInfo: function () {
+                try {
+                    return {
+                        name: localStorage.getItem(this.nameKey) || sessionStorage.getItem(this.nameKey),
+                        email: localStorage.getItem(this.emailKey) || sessionStorage.getItem(this.emailKey)
+                    };
+                } catch (e) { return { name: null, email: null }; }
+            },
+            saveInfo: function (name, email) {
+                try {
+                    localStorage.setItem(this.nameKey, name);
+                    localStorage.setItem(this.emailKey, email);
+                    sessionStorage.setItem(this.nameKey, name);
+                    sessionStorage.setItem(this.emailKey, email);
+                } catch (e) { }
+            },
+            clearInfo: function () {
+                try {
+                    localStorage.removeItem(this.nameKey);
+                    localStorage.removeItem(this.emailKey);
+                    sessionStorage.removeItem(this.nameKey);
+                    sessionStorage.removeItem(this.emailKey);
+                } catch (e) { }
+            },
+            showInfo: function (name, email) {
+                const { $userInfo, $contactFields } = CBCAIChat.elements;
+                const html = `
+                    <div class="flex items-center justify-between w-full">
+                        <div>
+                            <strong>${CBCAIChat.ui.escapeHtml(name)}</strong>
+                            <span class="text-xs text-gray-600">&lt;${CBCAIChat.ui.escapeHtml(email)}&gt;</span>
+                        </div>
+                        <button type="button" class="cbc-ai-edit-user text-xs text-blue-600 underline">Change</button>
+                    </div>`;
+                $userInfo.html(html).removeClass('hidden');
+                $contactFields.addClass('hidden');
+            },
+            hideInfo: function () {
+                const { $userInfo, $contactFields } = CBCAIChat.elements;
+                $userInfo.addClass('hidden').empty();
+                $contactFields.removeClass('hidden');
+            },
+            restoreInfo: function () {
+                const { name, email } = this.getInfo();
+                const { $nameInput, $emailInput } = CBCAIChat.elements;
+                if (name && email) {
+                    $nameInput.val(name);
+                    $emailInput.val(email);
+                    this.showInfo(name, email);
+                }
+            }
+        },
 
-    // Toggle click
-    $toggle.on('click', function(e){
-      e.preventDefault();
-      $container.toggleClass('collapsed');
-      var isCollapsed = $container.hasClass('collapsed');
-      try { localStorage.setItem(stateKey, isCollapsed ? '1' : '0'); } catch(e){}
-      $toggle.attr('aria-expanded', isCollapsed ? 'false' : 'true');
-      updateIcons($toggle, isCollapsed);
-      if (isCollapsed){
-        removeMobileFullscreen($container);
-      } else {
-        if (isMobile()) applyMobileFullscreen($container, $panel);
-      }
+        initToggle: function () {
+            const { container, toggle } = this.elements;
+            const stateKey = 'cbc_ai_chat_collapsed';
+
+            try {
+                const legacy = localStorage.getItem('cbc_ai_open');
+                if (legacy !== null && localStorage.getItem(stateKey) === null) {
+                    localStorage.setItem(stateKey, legacy === '1' ? '0' : '1');
+                }
+            } catch (e) { }
+
+            let collapsed = true;
+            try {
+                const storedState = localStorage.getItem(stateKey);
+                collapsed = storedState === null ? true : storedState === '1';
+            } catch (e) { }
+
+            if (collapsed) {
+                container.classList.add('collapsed');
+                toggle.setAttribute('aria-expanded', 'false');
+            } else {
+                container.classList.remove('collapsed');
+                toggle.setAttribute('aria-expanded', 'true');
+                if (this.isMobile()) {
+                    this.ui.mobile.applyFullscreen();
+                }
+            }
+            this.ui.updateIcons(collapsed);
+        },
+
+        initEventHandlers: function () {
+            const { toggle, container, panel } = this.elements;
+
+            toggle.addEventListener('click', (e) => {
+                e.preventDefault();
+                container.classList.toggle('collapsed');
+                const isCollapsed = container.classList.contains('collapsed');
+                const isMobileView = this.isMobile();
+                try {
+                    localStorage.setItem('cbc_ai_chat_collapsed', isCollapsed ? '1' : '0');
+                } catch (e) { }
+                toggle.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+                this.ui.updateIcons(isCollapsed);
+
+                if (isCollapsed) {
+                    if (isMobileView && container.classList.contains('cbc-ai-mobile-open')) {
+                        container.classList.add('cbc-ai-mobile-closing');
+                        setTimeout(() => {
+                            this.ui.mobile.removeFullscreen();
+                            container.classList.remove('cbc-ai-mobile-closing');
+                        }, 240);
+                    } else {
+                        this.ui.mobile.removeFullscreen();
+                    }
+                } else if (isMobileView) {
+                    this.ui.mobile.applyFullscreen();
+                }
+            });
+
+            document.addEventListener('click', (e) => {
+                if (e.target.id === 'cbc-ai-backdrop' && !container.classList.contains('collapsed')) {
+                    toggle.click();
+                }
+            });
+
+            panel.addEventListener('click', (e) => {
+                // Mobile close button handling: delegate to the toggle so state is consistent
+                if (e.target.closest && e.target.closest('.cbc-ai-close-mobile')) {
+                    e.preventDefault();
+                    try { toggle.click(); } catch (err) { /* ignore */ }
+                    return;
+                }
+                if (e.target.closest('.cbc-ai-clear-history')) {
+                    e.preventDefault();
+                    if (confirm('Are you sure you want to clear the conversation history?')) {
+                        this.history.clear();
+                    }
+                }
+                if (e.target.closest('.cbc-ai-edit-user')) {
+                    this.user.clearInfo();
+                    this.user.hideInfo();
+                }
+            });
+
+            this.elements.$form.on('submit', async (e) => {
+                e.preventDefault();
+                const { $input, $nameInput, $emailInput, $websiteInput, $form } = this.elements;
+                const msg = ($input.val() || '').trim();
+                if (!msg) return;
+
+                const name = ($nameInput.val() || '').trim();
+                const email = ($emailInput.val() || '').trim();
+                const emailRegex = /^[^@\s]+@gmail\.com$/i;
+                let invalid = false;
+                if (!name) {
+                    this.ui.showFieldError('Please enter your name.');
+                    invalid = true;
+                }
+                if (!email || !emailRegex.test(email)) {
+                    this.ui.showFieldError('Please enter a valid Gmail address.');
+                    invalid = true;
+                }
+                if (invalid) return;
+
+                this.user.saveInfo(name, email);
+                this.user.showInfo(name, email);
+                this.ui.addMsg('user', msg);
+                $input.val('');
+                this.ui.setProcessing(true);
+
+                const headers = { 'Content-Type': 'application/json' };
+                if (CBCAI && CBCAI.nonce) {
+                    headers['X-WP-Nonce'] = CBCAI.nonce;
+                }
+
+                let recaptchaToken = (($form.find('[name="g-recaptcha-response"]').first().val() || '') + '').trim();
+                if (CBCAI && CBCAI.recaptchaSiteKey) {
+                    if (!recaptchaToken && window.grecaptcha && typeof window.grecaptcha.execute === 'function') {
+                        try {
+                            await new Promise((resolve) => window.grecaptcha.ready(resolve));
+                            recaptchaToken = await window.grecaptcha.execute(CBCAI.recaptchaSiteKey, {
+                                action: CBCAI.recaptchaAction || 'cbc_ai_chat'
+                            });
+                        } catch (error) {
+                            this.ui.addMsg('bot', 'Security validation failed. Please refresh the page and try again.');
+                            this.ui.setProcessing(false);
+                            return;
+                        }
+                    }
+
+                    // For checkbox reCAPTCHA (v2), the token must already be present after user verification.
+                    if (!recaptchaToken) {
+                        this.ui.addMsg('bot', 'Please complete the security verification and try again.');
+                        this.ui.setProcessing(false);
+                        return;
+                    }
+                }
+
+                fetch(CBCAI.restUrl, {
+                    method: 'POST',
+                    headers: headers,
+                    body: JSON.stringify({
+                        message: msg,
+                        name: name,
+                        email: email,
+                        website: ($websiteInput.val() || '').trim(),
+                        recaptcha_token: recaptchaToken
+                    })
+                })
+                .then(r => r.json())
+                .then(data => {
+                    if (data && data.reply) {
+                        this.ui.addMsg('bot', data.reply);
+                    } else if (data && data.error) {
+                        this.ui.addMsg('bot', 'Error: ' + data.error);
+                    } else {
+                        this.ui.addMsg('bot', 'Sorry, I could not generate a response right now.');
+                    }
+                })
+                .catch(() => {
+                    this.ui.addMsg('bot', 'Network error. Please try again.');
+                })
+                .finally(() => {
+                    this.ui.setProcessing(false);
+                });
+            });
+
+            let resizeTimeout;
+            $(window).on('resize', () => {
+                clearTimeout(resizeTimeout);
+                resizeTimeout = setTimeout(() => {
+                    if (container.classList.contains('collapsed')) {
+                        this.ui.mobile.removeFullscreen();
+                        return;
+                    }
+                    if (this.isMobile()) {
+                        this.ui.mobile.applyFullscreen();
+                    } else {
+                        this.ui.mobile.removeFullscreen();
+                    }
+                }, 160);
+            });
+        },
+
+        init: function () {
+            this.elements = {
+                container: document.getElementById('cbc-ai-chat-container'),
+                toggle: document.getElementById('cbc-ai-chat-toggle'),
+                panel: document.getElementById('cbc-ai-chat-panel'),
+                $panel: $('#cbc-ai-chat-panel'), // for jQuery operations
+                $form: $('#cbc-ai-chat-panel .cbc-ai-form'),
+                $input: $('.cbc-ai-input'),
+                $log: $('.cbc-ai-log'),
+                $convoLabel: $('.cbc-ai-convo-label'),
+                $contactFields: $('.cbc-ai-contact-fields'),
+                $userInfo: $('.cbc-ai-user-info'),
+                $nameInput: $('.cbc-ai-input-name'),
+                $emailInput: $('.cbc-ai-input-email'),
+                $websiteInput: $('.cbc-ai-input-website'),
+                $typing: $('.cbc-ai-typing'),
+            };
+
+            if (!this.elements.container) return;
+
+            this.initToggle();
+            this.initEventHandlers();
+            this.history.restore();
+            this.user.restoreInfo();
+        },
+    };
+
+    $(function () {
+        CBCAIChat.init();
     });
-
-    // Backdrop click closes on mobile
-    $(document).on('click', '#cbc-ai-backdrop', function(){
-      if (!$container.hasClass('collapsed')) { $toggle.trigger('click'); }
-    });
-  }
-
-  function updateIcons($toggle, isCollapsed){
-    var $arrow = $toggle.find('.cbc-ai-icon-expanded');
-    var $robot = $toggle.find('.cbc-ai-icon-collapsed');
-    if (isCollapsed){
-      $arrow.addClass('hidden');
-      $robot.removeClass('hidden');
-    } else {
-      $robot.addClass('hidden');
-      $arrow.removeClass('hidden');
-    }
-  }
-
-  // Resize handler to switch fullscreen state appropriately
-  function setupResizeHandler(){
-    var to=null; $(window).on('resize', function(){
-      clearTimeout(to); to=setTimeout(function(){
-        var $container = $('#cbc-ai-chat-container'); var $panel = $('#cbc-ai-chat-panel');
-        if(!$container.length) return;
-        if ($container.hasClass('collapsed')) { removeMobileFullscreen($container); return; }
-        if (isMobile()) applyMobileFullscreen($container, $panel); else removeMobileFullscreen($container);
-      }, 160);
-    });
-  }
-
-  // Restore stored user info
-  function restoreUserInfo(){
-    try {
-      var storedName = localStorage.getItem('cbc_ai_user_name');
-      var storedEmail = localStorage.getItem('cbc_ai_user_email');
-      var $panel = $('#cbc-ai-chat-panel');
-      if ($panel.length && storedName && storedEmail){
-        $panel.find('.cbc-ai-input-name').val(storedName);
-        $panel.find('.cbc-ai-input-email').val(storedEmail);
-        showUserInfo($panel, storedName, storedEmail);
-      }
-    } catch(e){}
-  }
-
-  // Form submission
-  $(document).on('submit', '#cbc-ai-chat-panel .cbc-ai-form', function(e){
-    e.preventDefault();
-    var $form = $(this); var $panel = $('#cbc-ai-chat-panel');
-    var $input = $form.find('.cbc-ai-input'); var msg = ($input.val()||'').trim(); if(!msg) return;
-    var name = ($form.find('.cbc-ai-input-name').val()||'').trim();
-    var email = ($form.find('.cbc-ai-input-email').val()||'').trim();
-    var emailRegex = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
-    var invalid = false; if(!name){ showFieldError($panel,'Please enter your name.'); invalid=true; }
-    if(!email || !emailRegex.test(email)){ showFieldError($panel,'Please enter a valid email address.'); invalid=true; }
-    if(invalid) return;
-
-    addMsg($panel,'user',msg); $input.val('');
-    var $btn = $form.find('.cbc-ai-send'); var old = $btn.text(); $btn.prop('disabled', true).text('Thinking…');
-
-    fetch(CBCAI.restUrl, { method:'POST', headers:{'Content-Type':'application/json','X-WP-Nonce':CBCAI.nonce}, body: JSON.stringify({message:msg,name:name,email:email}) })
-      .then(r=>r.json())
-      .then(function(data){
-        if(data && data.reply){ addMsg($panel,'bot', data.reply); }
-        else if(data && data.error){ addMsg($panel,'bot','Error: '+data.error); }
-        else { addMsg($panel,'bot','Sorry, I could not generate a response right now.'); }
-        try { localStorage.setItem('cbc_ai_user_name', name); localStorage.setItem('cbc_ai_user_email', email); } catch(e){}
-        showUserInfo($panel, name, email);
-      })
-      .catch(function(){ addMsg($panel,'bot','Network error. Please try again.'); })
-      .finally(function(){ $btn.prop('disabled', false).text(old); });
-  });
-
-  // Edit user info
-  $(document).on('click', '#cbc-ai-chat-panel .cbc-ai-edit-user', function(){
-    var $panel = $('#cbc-ai-chat-panel');
-    try { localStorage.removeItem('cbc_ai_user_name'); localStorage.removeItem('cbc_ai_user_email'); } catch(e){}
-    hideUserInfo($panel);
-  });
-
-  // Init on DOM ready
-  $(function(){ initChatWidget(); setupResizeHandler(); restoreUserInfo(); });
 
 })(jQuery);

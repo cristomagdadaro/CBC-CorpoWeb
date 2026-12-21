@@ -12,7 +12,7 @@
  */
 
 get_header(); 
-include_once('inc/banner.php');
+include_once( get_template_directory() . '/inc/banner.php' );
 ?>
 <?php govph_displayoptions( 'govph_panel_top' ); ?>
 <div class="container-main relative overflow-hidden" role="document">
@@ -161,6 +161,8 @@ include_once('inc/banner.php');
 
             // Calendar: use shortcode for reusable, override-capable rendering
             echo do_shortcode('[gwt_calendar mode="auto" header="1" max="30"]');
+
+            echo do_shortcode( '[cbc_web_apps]' );
             ?>
         </div>
         <!-- start content -->

@@ -16,24 +16,17 @@ class CBC_Client_Engagement {
     const INTERNSHIP_POST_TYPE  = 'cbc_internship';
 
     public function __construct() {
+        add_action('init', [$this, 'register_capabilities'], 5);
         // Register post types
         add_action('init', [$this, 'register_post_types']);
+        add_action('plugins_loaded', [$this, 'register_form_manager_bridge'], 20);
+        add_action('pre_get_posts', [$this, 'filter_form_manager_submission_list']);
 
         // Activation/Deactivation hooks
         register_activation_hook(__FILE__, [$this, 'activate']);
         register_deactivation_hook(__FILE__, [$this, 'deactivate']);
 
-        // Shortcodes
-        add_shortcode('cbc_appointment_form', [$this, 'render_appointment_form']);
-        add_shortcode('cbc_feedback_form', [$this, 'render_feedback_form']);
-        add_shortcode('cbc_internship_form', [$this, 'render_internship_form']);
-        // Combined page shortcode (renders all forms)
-        add_shortcode('cbc_client_engagement_page', [$this, 'render_client_engagement_page']);
-        // Events listing shortcodes
-        add_shortcode('cbc_events_list', [$this, 'render_events_list']);
-        add_shortcode('cbc_events_section', [$this, 'render_events_section']);
-    // Reusable section header (shortcode)
-    add_shortcode('govph_section_header', [$this, 'render_section_header_shortcode']);
+        add_action('plugins_loaded', [$this, 'register_shortcodes'], 30);
 
         // Form handlers (admin-post)
         add_action('admin_post_nopriv_cbc_submit_appointment', [$this, 'handle_submit_appointment']);
@@ -42,6 +35,7 @@ class CBC_Client_Engagement {
         add_action('admin_post_cbc_submit_feedback',           [$this, 'handle_submit_feedback']);
         add_action('admin_post_nopriv_cbc_submit_internship',  [$this, 'handle_submit_internship']);
         add_action('admin_post_cbc_submit_internship',         [$this, 'handle_submit_internship']);
+        add_action('admin_post_cbc_download_internship_file',  [$this, 'handle_download_internship_file']);
 
         // Admin menu
         add_action('admin_menu', [$this, 'register_admin_menu']);
@@ -72,6 +66,7 @@ class CBC_Client_Engagement {
     }
 
     public function activate() {
+        $this->register_capabilities();
         $this->register_post_types();
         flush_rewrite_rules();
         // Ensure default event types exist
@@ -94,6 +89,158 @@ class CBC_Client_Engagement {
         flush_rewrite_rules();
     }
 
+    private function legacy_form_shortcodes_enabled(): bool {
+        if (!class_exists('\\CbcFormManager\\Application\\FormService')) {
+            return true;
+        }
+
+        return (bool) apply_filters('cbc_client_engagement/enable_legacy_form_shortcodes', false);
+    }
+
+    public function register_shortcodes(): void {
+        // Legacy shortcodes are disabled by default so cbc-form-manager can be the canonical form owner.
+        if ($this->legacy_form_shortcodes_enabled()) {
+            add_shortcode('cbc_appointment_form', [$this, 'render_appointment_form']);
+            add_shortcode('cbc_feedback_form', [$this, 'render_feedback_form']);
+            add_shortcode('cbc_internship_form', [$this, 'render_internship_form']);
+        }
+
+        add_shortcode('cbc_client_engagement_page', [$this, 'render_client_engagement_page']);
+        add_shortcode('cbc_events_list', [$this, 'render_events_list']);
+        add_shortcode('cbc_events_section', [$this, 'render_events_section']);
+        add_shortcode('govph_section_header', [$this, 'render_section_header_shortcode']);
+    }
+
+    private function form_manager_active(): bool {
+        return class_exists('\\CbcFormManager\\Application\\FormService');
+    }
+
+    private function form_manager_admin_url(string $form_key = ''): string {
+        $url = admin_url('edit.php?post_type=cbc_form_submission');
+
+        if ($form_key !== '') {
+            $url = add_query_arg('cbc_form_key', $form_key, $url);
+        }
+
+        return $url;
+    }
+
+    private function count_form_manager_submissions(string $form_key): int {
+        if (!$this->form_manager_active()) {
+            return 0;
+        }
+
+        $query = new WP_Query([
+            'post_type' => 'cbc_form_submission',
+            'post_status' => 'private',
+            'posts_per_page' => 1,
+            'fields' => 'ids',
+            'no_found_rows' => false,
+            'meta_key' => '_cbc_form_key',
+            'meta_value' => $form_key,
+        ]);
+
+        return (int) $query->found_posts;
+    }
+
+    private function render_form_manager_shortcode(string $tag, array $atts = []): string {
+        $pairs = [];
+
+        foreach ($atts as $key => $value) {
+            if ($value === '' || $value === null) {
+                continue;
+            }
+
+            $pairs[] = sprintf('%s="%s"', sanitize_key($key), esc_attr((string) $value));
+        }
+
+        return do_shortcode(sprintf('[%s%s]', $tag, $pairs ? ' ' . implode(' ', $pairs) : ''));
+    }
+
+    public function register_form_manager_bridge(): void {
+        if (!$this->form_manager_active()) {
+            return;
+        }
+
+        add_filter('cbc_form_manager/validate/cbc_appointment_form', [$this, 'validate_form_manager_frontend_submission'], 10, 2);
+        add_filter('cbc_form_manager/validate/cbc_feedback_form', [$this, 'validate_form_manager_frontend_submission'], 10, 2);
+        add_filter('cbc_form_manager/validate/cbc_internship_form', [$this, 'validate_form_manager_frontend_submission'], 10, 2);
+    }
+
+    public function validate_form_manager_frontend_submission($validation, $module): array {
+        if (!is_array($validation)) {
+            $validation = ['errors' => [], 'data' => []];
+        }
+
+        $validation['errors'] = isset($validation['errors']) && is_array($validation['errors']) ? $validation['errors'] : [];
+        $validation['data'] = isset($validation['data']) && is_array($validation['data']) ? $validation['data'] : [];
+
+        $honeypot = isset($_POST['cbc_website_url']) ? trim((string) wp_unslash($_POST['cbc_website_url'])) : '';
+        if ($honeypot !== '') {
+            $validation['errors']['_global'] = __('Unable to process your submission. Please try again.', 'cbc');
+            return $validation;
+        }
+
+        if (function_exists('cbc_recaptcha_verify')) {
+            $recaptcha_token = isset($_POST['g-recaptcha-response']) ? sanitize_text_field(wp_unslash($_POST['g-recaptcha-response'])) : '';
+            if (!cbc_recaptcha_verify($recaptcha_token)) {
+                $validation['errors']['_global'] = __('reCAPTCHA verification failed. Please try again.', 'cbc');
+            }
+        }
+
+        return $validation;
+    }
+
+    public function filter_form_manager_submission_list($query): void {
+        if (!is_admin() || !$query instanceof WP_Query || !$query->is_main_query()) {
+            return;
+        }
+
+        if ($query->get('post_type') !== 'cbc_form_submission') {
+            return;
+        }
+
+        $form_key = isset($_GET['cbc_form_key']) ? sanitize_key(wp_unslash($_GET['cbc_form_key'])) : '';
+        $allowed_form_keys = ['cbc_appointment_form', 'cbc_feedback_form', 'cbc_internship_form'];
+        if ($form_key === '' || !in_array($form_key, $allowed_form_keys, true)) {
+            return;
+        }
+
+        $query->set('meta_key', '_cbc_form_key');
+        $query->set('meta_value', $form_key);
+    }
+
+    private function submission_capabilities(): array {
+        return [
+            'edit_post'              => 'cbc_manage_client_engagement',
+            'read_post'              => 'cbc_manage_client_engagement',
+            'delete_post'            => 'cbc_manage_client_engagement',
+            'edit_posts'             => 'cbc_manage_client_engagement',
+            'edit_others_posts'      => 'cbc_manage_client_engagement',
+            'publish_posts'          => 'cbc_manage_client_engagement',
+            'read_private_posts'     => 'cbc_manage_client_engagement',
+            'delete_posts'           => 'cbc_manage_client_engagement',
+            'delete_private_posts'   => 'cbc_manage_client_engagement',
+            'delete_published_posts' => 'cbc_manage_client_engagement',
+            'delete_others_posts'    => 'cbc_manage_client_engagement',
+            'edit_private_posts'     => 'cbc_manage_client_engagement',
+            'edit_published_posts'   => 'cbc_manage_client_engagement',
+            'create_posts'           => 'cbc_manage_client_engagement',
+        ];
+    }
+
+    public function register_capabilities(): void {
+        $role = get_role('administrator');
+
+        if (!$role) {
+            return;
+        }
+
+        foreach (array_unique(array_values($this->submission_capabilities())) as $cap) {
+            $role->add_cap($cap);
+        }
+    }
+
     public function register_post_types() {
         // Appointments
         register_post_type(self::APPOINTMENT_POST_TYPE, [
@@ -111,8 +258,8 @@ class CBC_Client_Engagement {
             'public'             => false,
             'show_ui'            => true,
             'show_in_menu'       => false, // We will attach under our custom top-level menu
-            'capability_type'    => 'post',
-            'map_meta_cap'       => true,
+            'capabilities'       => $this->submission_capabilities(),
+            'map_meta_cap'       => false,
             'supports'           => ['title'],
         ]);
 
@@ -132,8 +279,8 @@ class CBC_Client_Engagement {
             'public'             => false,
             'show_ui'            => true,
             'show_in_menu'       => false,
-            'capability_type'    => 'post',
-            'map_meta_cap'       => true,
+            'capabilities'       => $this->submission_capabilities(),
+            'map_meta_cap'       => false,
             'supports'           => ['title'],
         ]);
 
@@ -153,8 +300,8 @@ class CBC_Client_Engagement {
             'public'             => false,
             'show_ui'            => true,
             'show_in_menu'       => false,
-            'capability_type'    => 'post',
-            'map_meta_cap'       => true,
+            'capabilities'       => $this->submission_capabilities(),
+            'map_meta_cap'       => false,
             'supports'           => ['title'],
         ]);
 
@@ -196,7 +343,11 @@ class CBC_Client_Engagement {
     }
 
     public function register_admin_menu() {
-        $cap = 'edit_posts';
+        $cap = 'cbc_manage_client_engagement';
+        $appointment_menu_slug = $this->form_manager_active() ? $this->form_manager_admin_url('cbc_appointment_form') : 'edit.php?post_type=' . self::APPOINTMENT_POST_TYPE;
+        $feedback_menu_slug = $this->form_manager_active() ? $this->form_manager_admin_url('cbc_feedback_form') : 'edit.php?post_type=' . self::FEEDBACK_POST_TYPE;
+        $internship_menu_slug = $this->form_manager_active() ? $this->form_manager_admin_url('cbc_internship_form') : 'edit.php?post_type=' . self::INTERNSHIP_POST_TYPE;
+
         add_menu_page(
             __('Client Engagement', 'cbc'),
             __('Client Engagement', 'cbc'),
@@ -211,13 +362,13 @@ class CBC_Client_Engagement {
         add_submenu_page('cbc-client-engagement', __('Dashboard', 'cbc'), __('Dashboard', 'cbc'), $cap, 'cbc-client-engagement', [$this, 'render_dashboard_page']);
 
         // Submenu: Appointments (link to CPT list)
-        add_submenu_page('cbc-client-engagement', __('Appointments', 'cbc'), __('Appointments', 'cbc'), $cap, 'edit.php?post_type=' . self::APPOINTMENT_POST_TYPE);
+        add_submenu_page('cbc-client-engagement', __('Appointments', 'cbc'), __('Appointments', 'cbc'), $cap, $appointment_menu_slug);
 
         // Submenu: Feedback (link to CPT list)
-        add_submenu_page('cbc-client-engagement', __('Feedback', 'cbc'), __('Feedback', 'cbc'), $cap, 'edit.php?post_type=' . self::FEEDBACK_POST_TYPE);
+        add_submenu_page('cbc-client-engagement', __('Feedback', 'cbc'), __('Feedback', 'cbc'), $cap, $feedback_menu_slug);
 
         // Submenu: Internship Applications (link to CPT list)
-        add_submenu_page('cbc-client-engagement', __('Internship Applications', 'cbc'), __('Internship Applications', 'cbc'), $cap, 'edit.php?post_type=' . self::INTERNSHIP_POST_TYPE);
+        add_submenu_page('cbc-client-engagement', __('Internship Applications', 'cbc'), __('Internship Applications', 'cbc'), $cap, $internship_menu_slug);
 
         // Submenu: Events
         add_submenu_page('cbc-client-engagement', __('Events', 'cbc'), __('Events', 'cbc'), $cap, 'edit.php?post_type=cbc_event');
@@ -257,31 +408,38 @@ class CBC_Client_Engagement {
     }
 
     public function render_dashboard_page() {
-        if (!current_user_can('edit_posts')) {
+        if (!current_user_can('cbc_manage_client_engagement')) {
             wp_die(__('You do not have sufficient permissions to access this page.'));
         }
-        $appt_count = wp_count_posts(self::APPOINTMENT_POST_TYPE);
-        $fb_count   = wp_count_posts(self::FEEDBACK_POST_TYPE);
-        $intern_count = wp_count_posts(self::INTERNSHIP_POST_TYPE);
+        $using_form_manager = $this->form_manager_active();
+        $appointment_total = $using_form_manager ? $this->count_form_manager_submissions('cbc_appointment_form') : intval((wp_count_posts(self::APPOINTMENT_POST_TYPE)->publish ?? 0) + (wp_count_posts(self::APPOINTMENT_POST_TYPE)->draft ?? 0) + (wp_count_posts(self::APPOINTMENT_POST_TYPE)->pending ?? 0) + (wp_count_posts(self::APPOINTMENT_POST_TYPE)->private ?? 0));
+        $feedback_total = $using_form_manager ? $this->count_form_manager_submissions('cbc_feedback_form') : intval((wp_count_posts(self::FEEDBACK_POST_TYPE)->publish ?? 0) + (wp_count_posts(self::FEEDBACK_POST_TYPE)->draft ?? 0) + (wp_count_posts(self::FEEDBACK_POST_TYPE)->pending ?? 0) + (wp_count_posts(self::FEEDBACK_POST_TYPE)->private ?? 0));
+        $internship_total = $using_form_manager ? $this->count_form_manager_submissions('cbc_internship_form') : intval((wp_count_posts(self::INTERNSHIP_POST_TYPE)->publish ?? 0) + (wp_count_posts(self::INTERNSHIP_POST_TYPE)->draft ?? 0) + (wp_count_posts(self::INTERNSHIP_POST_TYPE)->pending ?? 0) + (wp_count_posts(self::INTERNSHIP_POST_TYPE)->private ?? 0));
+        $appointment_url = $using_form_manager ? $this->form_manager_admin_url('cbc_appointment_form') : admin_url('edit.php?post_type=' . self::APPOINTMENT_POST_TYPE);
+        $feedback_url = $using_form_manager ? $this->form_manager_admin_url('cbc_feedback_form') : admin_url('edit.php?post_type=' . self::FEEDBACK_POST_TYPE);
+        $internship_url = $using_form_manager ? $this->form_manager_admin_url('cbc_internship_form') : admin_url('edit.php?post_type=' . self::INTERNSHIP_POST_TYPE);
         ?>
         <div class="wrap">
             <h1><?php echo esc_html__('Client Engagement', 'cbc'); ?></h1>
             <p>Use the Appointments and Feedback submenus to manage entries. Below is a quick summary.</p>
+            <?php if ($using_form_manager) : ?>
+                <p><strong><?php echo esc_html__('Front-end form intake is currently owned by CBC Form Manager.', 'cbc'); ?></strong> <?php echo esc_html__('These links open the canonical saved submissions filtered by form type.', 'cbc'); ?></p>
+            <?php endif; ?>
             <div class="cbc-cards" style="display:flex; gap:20px; margin-top:20px;">
                 <div class="card" style="padding:16px; border:1px solid #ddd; background:#fff; width:280px;">
                     <h2>Appointments</h2>
-                    <p><strong>Total:</strong> <?php echo intval($appt_count->publish + $appt_count->draft + $appt_count->pending + $appt_count->private); ?></p>
-                    <p><a class="button button-primary" href="<?php echo admin_url('edit.php?post_type=' . self::APPOINTMENT_POST_TYPE); ?>">Manage Appointments</a></p>
+                    <p><strong>Total:</strong> <?php echo intval($appointment_total); ?></p>
+                    <p><a class="button button-primary" href="<?php echo esc_url($appointment_url); ?>">Manage Appointments</a></p>
                 </div>
                 <div class="card" style="padding:16px; border:1px solid #ddd; background:#fff; width:280px;">
                     <h2>Feedback</h2>
-                    <p><strong>Total:</strong> <?php echo intval($fb_count->publish + $fb_count->draft + $fb_count->pending + $fb_count->private); ?></p>
-                    <p><a class="button button-primary" href="<?php echo admin_url('edit.php?post_type=' . self::FEEDBACK_POST_TYPE); ?>">Manage Feedback</a></p>
+                    <p><strong>Total:</strong> <?php echo intval($feedback_total); ?></p>
+                    <p><a class="button button-primary" href="<?php echo esc_url($feedback_url); ?>">Manage Feedback</a></p>
                 </div>
                 <div class="card" style="padding:16px; border:1px solid #ddd; background:#fff; width:280px;">
                     <h2>Internships</h2>
-                    <p><strong>Total:</strong> <?php echo intval($fb_count->publish + $fb_count->draft + $fb_count->pending + $fb_count->private); ?></p>
-                    <p><a class="button button-primary" href="<?php echo admin_url('edit.php?post_type=' . self::INTERNSHIP_POST_TYPE); ?>">Manage Interns</a></p>
+                    <p><strong>Total:</strong> <?php echo intval($internship_total); ?></p>
+                    <p><a class="button button-primary" href="<?php echo esc_url($internship_url); ?>">Manage Interns</a></p>
                 </div>
             </div>
             <p style="margin-top:20px;">Embed forms using these shortcodes: <code>[cbc_appointment_form]</code>, <code>[cbc_feedback_form]</code>, and <code>[cbc_internship_form]</code>. You can also use the combined shortcode <code>[cbc_client_engagement_page]</code> to render all forms on a single page.</p>
@@ -371,20 +529,24 @@ class CBC_Client_Engagement {
      */
     public function render_client_engagement_page($atts = []) {
         wp_enqueue_style('cbc-client-engagement');
+        $appointment_form = $this->form_manager_active() ? $this->render_form_manager_shortcode('cbc_appointment_form', (array) $atts) : $this->render_appointment_form($atts);
+        $feedback_form = $this->form_manager_active() ? $this->render_form_manager_shortcode('cbc_feedback_form', (array) $atts) : $this->render_feedback_form($atts);
+        $internship_form = $this->form_manager_active() ? $this->render_form_manager_shortcode('cbc_internship_form', (array) $atts) : $this->render_internship_form($atts);
+
         $out  = '<div class="cbc-client-engagement-page">';
         $out .= '<section class="cbc-section cbc-appointment">';
         $out .= '<h2>Book an Appointment</h2>';
-        $out .= $this->render_appointment_form($atts);
+        $out .= $appointment_form;
         $out .= '</section>';
 
         $out .= '<section class="cbc-section cbc-feedback">';
         $out .= '<h2>Send Feedback</h2>';
-        $out .= $this->render_feedback_form($atts);
+        $out .= $feedback_form;
         $out .= '</section>';
 
         $out .= '<section class="cbc-section cbc-internship">';
         $out .= '<h2>Internship Application</h2>';
-        $out .= $this->render_internship_form($atts);
+        $out .= $internship_form;
         $out .= '</section>';
 
         $out .= '</div>';
@@ -493,6 +655,15 @@ class CBC_Client_Engagement {
             <div class="cbc-row">
                 <button type="submit">Book Appointment</button>
             </div>
+            <div style="position:absolute;left:-9999px;" aria-hidden="true">
+                <label for="cbc_website_url">Website</label>
+                <input type="text" id="cbc_website_url" name="cbc_website_url" value="" tabindex="-1" autocomplete="off" />
+            </div>
+            <?php if ( function_exists( 'cbc_recaptcha_field' ) ) : ?>
+                <div style="margin: 15px 0;">
+                    <?php cbc_recaptcha_field(); ?>
+                </div>
+            <?php endif; ?>
             <?php if ($errors) : ?><p class="cbc-error"><?php echo esc_html($errors); ?></p><?php endif; ?>
             <?php if ($success) : ?><p class="cbc-success"><?php echo esc_html($success); ?></p><?php endif; ?>
         </form>
@@ -545,6 +716,15 @@ class CBC_Client_Engagement {
             <div class="cbc-row">
                 <button type="submit">Send Feedback</button>
             </div>
+            <div style="position:absolute;left:-9999px;" aria-hidden="true">
+                <label for="cbc_website_url_fb">Website</label>
+                <input type="text" id="cbc_website_url_fb" name="cbc_website_url" value="" tabindex="-1" autocomplete="off" />
+            </div>
+            <?php if ( function_exists( 'cbc_recaptcha_field' ) ) : ?>
+                <div style="margin: 15px 0;">
+                    <?php cbc_recaptcha_field(); ?>
+                </div>
+            <?php endif; ?>
             <?php if ($errors) : ?><p class="cbc-error"><?php echo esc_html($errors); ?></p><?php endif; ?>
             <?php if ($success) : ?><p class="cbc-success"><?php echo esc_html($success); ?></p><?php endif; ?>
         </form>
@@ -601,6 +781,15 @@ class CBC_Client_Engagement {
             <div class="cbc-row">
                 <button type="submit">Submit Application</button>
             </div>
+            <div style="position:absolute;left:-9999px;" aria-hidden="true">
+                <label for="cbc_website_url_intern">Website</label>
+                <input type="text" id="cbc_website_url_intern" name="cbc_website_url" value="" tabindex="-1" autocomplete="off" />
+            </div>
+            <?php if ( function_exists( 'cbc_recaptcha_field' ) ) : ?>
+                <div style="margin: 15px 0;">
+                    <?php cbc_recaptcha_field(); ?>
+                </div>
+            <?php endif; ?>
             <?php if ($errors) : ?><p class="cbc-error"><?php echo esc_html($errors); ?></p><?php endif; ?>
             <?php if ($success) : ?><p class="cbc-success"><?php echo esc_html($success); ?></p><?php endif; ?>
         </form>
@@ -611,6 +800,17 @@ class CBC_Client_Engagement {
     public function handle_submit_appointment() {
         if (!isset($_POST['cbc_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['cbc_nonce'])), 'cbc_submit_appointment')) {
             $this->redirect_with_message('Invalid request.', false);
+        }
+        // Honeypot check
+        if (!empty($_POST['cbc_website_url'])) {
+            $this->redirect_with_message('Thank you! Your appointment has been submitted.', true);
+        }
+        // reCAPTCHA verification
+        if (function_exists('cbc_recaptcha_verify')) {
+            $recaptcha_token = isset($_POST['g-recaptcha-response']) ? sanitize_text_field(wp_unslash($_POST['g-recaptcha-response'])) : '';
+            if (!cbc_recaptcha_verify($recaptcha_token)) {
+                $this->redirect_with_message('reCAPTCHA verification failed. Please try again.', false);
+            }
         }
 
         $name    = isset($_POST['name']) ? sanitize_text_field(wp_unslash($_POST['name'])) : '';
@@ -627,7 +827,7 @@ class CBC_Client_Engagement {
         $post_id = wp_insert_post([
             'post_type'   => self::APPOINTMENT_POST_TYPE,
             'post_title'  => $name . ' - ' . $date . ' ' . $time,
-            'post_status' => 'publish',
+            'post_status' => 'private',
         ], true);
 
         if (is_wp_error($post_id)) {
@@ -648,6 +848,17 @@ class CBC_Client_Engagement {
         if (!isset($_POST['cbc_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['cbc_nonce'])), 'cbc_submit_feedback')) {
             $this->redirect_with_message('Invalid request.', false);
         }
+        // Honeypot check
+        if (!empty($_POST['cbc_website_url'])) {
+            $this->redirect_with_message('Thank you for your feedback!', true);
+        }
+        // reCAPTCHA verification
+        if (function_exists('cbc_recaptcha_verify')) {
+            $recaptcha_token = isset($_POST['g-recaptcha-response']) ? sanitize_text_field(wp_unslash($_POST['g-recaptcha-response'])) : '';
+            if (!cbc_recaptcha_verify($recaptcha_token)) {
+                $this->redirect_with_message('reCAPTCHA verification failed. Please try again.', false);
+            }
+        }
 
         $name    = isset($_POST['name']) ? sanitize_text_field(wp_unslash($_POST['name'])) : '';
         $email   = isset($_POST['email']) ? sanitize_email(wp_unslash($_POST['email'])) : '';
@@ -661,7 +872,7 @@ class CBC_Client_Engagement {
         $post_id = wp_insert_post([
             'post_type'   => self::FEEDBACK_POST_TYPE,
             'post_title'  => $name . ' - Rating: ' . $rating,
-            'post_status' => 'publish',
+            'post_status' => 'private',
         ], true);
 
         if (is_wp_error($post_id)) {
@@ -679,6 +890,17 @@ class CBC_Client_Engagement {
     public function handle_submit_internship() {
         if (!isset($_POST['cbc_nonce']) || !wp_verify_nonce(sanitize_text_field(wp_unslash($_POST['cbc_nonce'])), 'cbc_submit_internship')) {
             $this->redirect_with_message('Invalid request.', false);
+        }
+        // Honeypot check
+        if (!empty($_POST['cbc_website_url'])) {
+            $this->redirect_with_message('Thank you! Your application has been submitted.', true);
+        }
+        // reCAPTCHA verification
+        if (function_exists('cbc_recaptcha_verify')) {
+            $recaptcha_token = isset($_POST['g-recaptcha-response']) ? sanitize_text_field(wp_unslash($_POST['g-recaptcha-response'])) : '';
+            if (!cbc_recaptcha_verify($recaptcha_token)) {
+                $this->redirect_with_message('reCAPTCHA verification failed. Please try again.', false);
+            }
         }
         $name       = isset($_POST['name']) ? sanitize_text_field(wp_unslash($_POST['name'])) : '';
         $email      = isset($_POST['email']) ? sanitize_email(wp_unslash($_POST['email'])) : '';
@@ -704,41 +926,34 @@ class CBC_Client_Engagement {
             $this->redirect_with_message('Invalid file type. Allowed: PDF, DOC, DOCX.', false);
         }
 
-        // Handle upload
-        require_once ABSPATH . 'wp-admin/includes/file.php';
-        $overrides = ['test_form' => false];
-        $uploaded = wp_handle_upload($file, $overrides);
-        if (isset($uploaded['error'])) {
-            $this->redirect_with_message('Upload failed: ' . $uploaded['error'], false);
+        // MIME-type validation using finfo (server-side content sniffing)
+        $allowed_mimes = [
+            'application/pdf',
+            'application/msword',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        ];
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        $detected_mime = finfo_file($finfo, $file['tmp_name']);
+        finfo_close($finfo);
+        if (!in_array($detected_mime, $allowed_mimes, true)) {
+            $this->redirect_with_message('File content does not match an allowed type (PDF/DOC/DOCX).', false);
+        }
+
+        $stored_file = $this->store_private_file($file, 'internship');
+        if (is_wp_error($stored_file)) {
+            $this->redirect_with_message($stored_file->get_error_message(), false);
         }
 
         $title = $name . ' - ' . $school . ' (' . $program . ')';
         $post_id = wp_insert_post([
             'post_type'   => self::INTERNSHIP_POST_TYPE,
             'post_title'  => $title,
-            'post_status' => 'publish',
+            'post_status' => 'private',
         ], true);
 
         if (is_wp_error($post_id)) {
-            // Cleanup uploaded file if post creation failed
-            @unlink($uploaded['file']);
+            @unlink($stored_file['path']);
             $this->redirect_with_message('Could not save your application. Please try again later.', false);
-        }
-
-        // Insert as attachment to media library and attach to this post
-        $filetype = wp_check_filetype(basename($uploaded['file']), null);
-        $attachment = [
-            'guid'           => $uploaded['url'],
-            'post_mime_type' => $filetype['type'],
-            'post_title'     => sanitize_file_name(basename($uploaded['file'])),
-            'post_content'   => '',
-            'post_status'    => 'inherit'
-        ];
-        $attach_id = wp_insert_attachment($attachment, $uploaded['file'], $post_id);
-        if (!is_wp_error($attach_id)) {
-            require_once ABSPATH . 'wp-admin/includes/image.php';
-            $attach_data = wp_generate_attachment_metadata($attach_id, $uploaded['file']);
-            wp_update_attachment_metadata($attach_id, $attach_data);
         }
 
         update_post_meta($post_id, 'cbc_name', $name);
@@ -747,12 +962,107 @@ class CBC_Client_Engagement {
         update_post_meta($post_id, 'cbc_school', $school);
         update_post_meta($post_id, 'cbc_program', $program);
         update_post_meta($post_id, 'cbc_year_level', $year_level);
-        if (!is_wp_error($attach_id)) {
-            update_post_meta($post_id, 'cbc_letter_file_id', intval($attach_id));
-            update_post_meta($post_id, 'cbc_letter_file_url', esc_url_raw($uploaded['url']));
-        }
+        update_post_meta($post_id, 'cbc_letter_private_file', $stored_file);
+        delete_post_meta($post_id, 'cbc_letter_file_id');
+        delete_post_meta($post_id, 'cbc_letter_file_url');
 
         $this->redirect_with_message('Thank you! Your internship application has been submitted.', true);
+    }
+
+    private function get_private_upload_root(): string {
+        return rtrim(dirname(untrailingslashit(ABSPATH)), '/\\') . DIRECTORY_SEPARATOR . 'cbc-private-uploads' . DIRECTORY_SEPARATOR . 'client-engagement';
+    }
+
+    private function ensure_private_upload_dir(string $subdir = '') {
+        $path = $this->get_private_upload_root();
+
+        if ($subdir !== '') {
+            $path .= DIRECTORY_SEPARATOR . sanitize_key($subdir);
+        }
+
+        if (!is_dir($path) && !wp_mkdir_p($path)) {
+            return new WP_Error('cbc_private_upload_dir', __('Could not prepare secure document storage.', 'cbc'));
+        }
+
+        return $path;
+    }
+
+    private function store_private_file(array $file, string $subdir = '') {
+        $dir = $this->ensure_private_upload_dir($subdir);
+
+        if (is_wp_error($dir)) {
+            return $dir;
+        }
+
+        $original_name = sanitize_file_name(wp_basename($file['name'] ?? 'document'));
+        $stored_name = wp_generate_password(20, false, false) . '-' . $original_name;
+        $target = trailingslashit($dir) . $stored_name;
+
+        if (!move_uploaded_file($file['tmp_name'], $target)) {
+            return new WP_Error('cbc_private_upload_move', __('Could not store the uploaded document securely.', 'cbc'));
+        }
+
+        if (function_exists('chmod')) {
+            @chmod($target, 0600);
+        }
+
+        $finfo = finfo_open(FILEINFO_MIME_TYPE);
+        $mime = $finfo ? (string) finfo_file($finfo, $target) : 'application/octet-stream';
+        if ($finfo) {
+            finfo_close($finfo);
+        }
+
+        return [
+            'path' => $target,
+            'original_name' => $original_name,
+            'stored_name' => $stored_name,
+            'mime' => sanitize_text_field($mime),
+            'size' => (int) filesize($target),
+        ];
+    }
+
+    private function get_internship_download_url(int $post_id): string {
+        return wp_nonce_url(
+            add_query_arg([
+                'action' => 'cbc_download_internship_file',
+                'post_id' => $post_id,
+            ], admin_url('admin-post.php')),
+            'cbc_download_internship_file_' . $post_id
+        );
+    }
+
+    public function handle_download_internship_file(): void {
+        $post_id = isset($_GET['post_id']) ? absint($_GET['post_id']) : 0;
+
+        if (!$post_id || !current_user_can('cbc_manage_client_engagement')) {
+            wp_die(__('You are not allowed to access this file.', 'cbc'), 403);
+        }
+
+        check_admin_referer('cbc_download_internship_file_' . $post_id);
+
+        $post = get_post($post_id);
+        if (!$post || $post->post_type !== self::INTERNSHIP_POST_TYPE) {
+            wp_die(__('Invalid internship application.', 'cbc'), 404);
+        }
+
+        $file = get_post_meta($post_id, 'cbc_letter_private_file', true);
+        if (!is_array($file) || empty($file['path']) || !file_exists($file['path'])) {
+            wp_die(__('The requested file is no longer available.', 'cbc'), 404);
+        }
+
+        $base = realpath($this->get_private_upload_root());
+        $real = realpath($file['path']);
+        if (!$base || !$real || strpos($real, $base) !== 0) {
+            wp_die(__('Invalid secure file path.', 'cbc'), 403);
+        }
+
+        nocache_headers();
+        header('Content-Description: File Transfer');
+        header('Content-Type: ' . sanitize_text_field($file['mime'] ?? 'application/octet-stream'));
+        header('Content-Disposition: attachment; filename="' . rawurlencode($file['original_name'] ?? basename($real)) . '"');
+        header('Content-Length: ' . filesize($real));
+        readfile($real);
+        exit;
     }
 
     private function redirect_with_message($message, $success) {
@@ -909,11 +1219,17 @@ class CBC_Client_Engagement {
             echo '<tr><th style="width:150px;">' . esc_html($label) . '</th><td>' . nl2br(esc_html($val)) . '</td></tr>';
         }
         // Letter of Intent (file, backward compatible)
+        $private_file = get_post_meta($post->ID, 'cbc_letter_private_file', true);
         $file_url = get_post_meta($post->ID, 'cbc_letter_file_url', true);
         $file_id  = intval(get_post_meta($post->ID, 'cbc_letter_file_id', true));
         $legacy_text = get_post_meta($post->ID, 'cbc_letter', true);
         echo '<tr><th style="width:150px;">Letter of Intent</th><td>';
-        if ($file_url) {
+        if (is_array($private_file) && !empty($private_file['path']) && file_exists($private_file['path'])) {
+            echo '<a href="' . esc_url($this->get_internship_download_url($post->ID)) . '">' . esc_html($private_file['original_name'] ?? basename($private_file['path'])) . '</a>';
+            if (!empty($private_file['size'])) {
+                echo ' (' . size_format((int) $private_file['size']) . ')';
+            }
+        } elseif ($file_url) {
             $filename = basename(parse_url($file_url, PHP_URL_PATH));
             echo '<a href="' . esc_url($file_url) . '" target="_blank" rel="noopener">' . esc_html($filename) . '</a>';
             if ($file_id) {
@@ -945,7 +1261,7 @@ class CBC_Client_Engagement {
             'from'    => '#1f5d2b',
             'to'      => '#a2b917',
             'swap'    => '0',
-            'tag'     => 'h2',
+            'tag'     => 'div',
             'strong'  => '1',
             'id'      => '',
         ];
@@ -972,7 +1288,7 @@ class CBC_Client_Engagement {
     public static function section_header_markup($title, $args = []) {
         $defaults = [
             'classes' => 'text-lg sm:text-xl font-extrabold  drop-shadow text-white p-2 md:text-2xl bg-gradient-to-r lg:text-3xl text-center px-5',
-            'tag'     => 'h2',
+            'tag'     => 'div',
             'strong'  => true,
             'id'      => '',
             // text-alignment: left|center|right (default: center)
@@ -996,7 +1312,7 @@ class CBC_Client_Engagement {
         $args = wp_parse_args($args, $defaults);
         $tag = preg_replace('/[^a-z0-9_-]/i', '', $args['tag']);
         if (!$tag) {
-            $tag = 'h2';
+            $tag = 'div';
         }
         $classes = $args['classes'];
         // Handle gradient customization: remove any existing gradient tokens then append constructed gradient
