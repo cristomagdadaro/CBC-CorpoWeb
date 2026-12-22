@@ -348,6 +348,9 @@ function cbc_newsletter_admin_send_page() {
 
 // AJAX handler to get template content
 add_action('wp_ajax_cbc_get_template_content', function() {
+	if (!current_user_can('manage_options')) {
+		wp_send_json_error(['message' => 'Not allowed.'], 403);
+	}
 	check_ajax_referer('cbc_get_template_content_nonce');
 
 	$template_id = isset($_POST['template_id']) ? intval($_POST['template_id']) : 0;
