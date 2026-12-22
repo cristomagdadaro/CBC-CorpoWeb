@@ -13,26 +13,6 @@
 			$this->setCronJobSettings();
 			$this->addButtonOnEditor();
 			add_action('admin_enqueue_scripts', array($this, 'addJavaScript'));
-			add_filter('plugin_locale', array($this, 'my_plugin_locale_filter'), 10, 2);
-		}
-
-		public function my_plugin_locale_filter($locale, $domain){
-			if($domain === 'wp-fastest-cache'){
-
-				if(!isset($this->options->wpFastestCacheLanguage)){
-					return "en_US";
-				}
-
-				$locale = $this->options->wpFastestCacheLanguage;
-				
-				if(file_exists(WPFC_MAIN_PATH."languages/wp-fastest-cache-".$locale.".mo")){
-					return $locale;
-				}else{
-					return "en_US";
-				}
-			}
-
-			return $locale;
 		}
 
 		public function create_auto_cache_timeout($recurrance, $interval){
@@ -402,26 +382,30 @@
 
 			if ($this->isPluginActive('elementor/elementor.php')) {
 			    // Elementor Plugin - Element Caching
-			    $new_option = get_option("elementor_element_cache_ttl");
-			    $old_option = get_option("elementor_experiment-e_element_cache");
+				$new_option = get_option('elementor_element_cache_ttl');
+				$old_option = get_option('elementor_experiment-e_element_cache');
 
-			    if ($new_option !== false) {
-			        // New version: if TTL > 0, element caching is active
-			        if ($new_option !== "disable") {
-			            return array(
-			                "You have to set the <u><a target='_blank' href='https://www.wpfastestcache.com/tutorial/elementor-plugin-settings/'>Element Caching</a></u> option of the Elementor plugin to Inactive",
-			                "error"
-			            );
-			        }
-			    } elseif ($old_option !== false) {
-			        // Old version: only check the old option if the new one does not exist
-			        if ($old_option !== "inactive") {
-			            return array(
-			                "You have to set the <u><a target='_blank' href='https://www.wpfastestcache.com/tutorial/elementor-plugin-settings/'>Element Caching</a></u> option of the Elementor plugin to Inactive",
-			                "error"
-			            );
-			        }
-			    }
+				$is_elementor_cache_inactive = false;
+
+				if ($new_option !== false) {
+
+					// New versions: element cache is active unless explicitly disabled/inactive
+				    $is_elementor_cache_inactive = in_array($new_option, ['disable', 'inactive'], true);
+
+				}elseif ($old_option !== false) {
+
+					// Old versions: element cache is active unless inactive
+				    $is_elementor_cache_inactive = ($old_option === 'inactive');
+
+				}
+
+				if (!$is_elementor_cache_inactive) {
+				    return array(
+				        "You have to set the <u><a target='_blank' href='https://www.wpfastestcache.com/tutorial/elementor-plugin-settings/'>Element Caching</a></u> option of the Elementor plugin to Inactive",
+				        "error"
+				    );
+				}
+
 
 
 			    $elementor_css_print_method_option = get_option("elementor_css_print_method");
@@ -453,8 +437,8 @@
 				return array("You have to set <strong><u><a target='_blank' href='https://www.wpfastestcache.com/tutorial/how-to-change-default-permalink-in-wordpress/'>permalinks</a></u></strong>", "error");
 			}else if($res = $this->checkSuperCache($path, $htaccess)){
 				return $res;
-			}else if($this->isPluginActive('cookie-notice/cookie-notice.php')){
-				return array("Cookie Notice & Compliance for GDPR / CCPA needs to be deactivated", "error");
+			// }else if($this->isPluginActive('cookie-notice/cookie-notice.php')){
+			// 	return array("Cookie Notice & Compliance for GDPR / CCPA needs to be deactivated", "error");
 			}else if($this->isPluginActive('fast-velocity-minify/fvm.php')){
 				return array("Fast Velocity Minify needs to be deactivated", "error");
 			}else if($this->isPluginActive('far-future-expiration/far-future-expiration.php')){
@@ -496,6 +480,10 @@
 				$htaccess = $this->to_move_gtranslate_rules($htaccess);
 
 				file_put_contents($path.".htaccess", $htaccess);
+
+				if(function_exists('wpfc_update_htaccess_blocked_ips') && apply_filters('wpfc_show_security_beta', false)){
+					wpfc_update_htaccess_blocked_ips();
+				}
 			}else{
 				return array(__("Options have been saved", 'wp-fastest-cache'), "updated");
 				//return array(".htaccess is not writable", "error");
@@ -672,7 +660,7 @@
 					'ExpiresByType application/x-font-truetype A10368000'."\n".
 					'</IfModule>'."\n".
 					'<IfModule mod_headers.c>'."\n".
-					'Header set Expires "max-age=A10368000, public"'."\n".
+					'Header set Expires "max-age=10368000, public"'."\n".
 					'Header unset ETag'."\n".
 					'Header set Connection keep-alive'."\n".
 					'FileETag None'."\n".
@@ -784,6 +772,31 @@
 			return $forceTo;
 		}
 
+		public function getCacheableQueryStringHtaccessRule($cache_path){
+			$params = $this->getCacheableQueryStringParams();
+			if(!$params){
+				return '';
+			}
+
+			$param_pattern = implode('|', array_map(function($param){
+				return preg_quote($param, '/');
+			}, $params));
+			// Query-string values are used as filesystem path components below.
+			// Keep them deliberately restrictive so a request cannot inject path
+			// separators, dot segments, or rewrite metacharacters through %1.
+			$safe_value_pattern = '[A-Za-z0-9_-]*';
+			$query_pattern = '^((?:'.$param_pattern.')(?:='.$safe_value_pattern.')?(?:&(?:'.$param_pattern.')(?:='.$safe_value_pattern.')?)*)$';
+			$base = '/'.$this->getRewriteBase().WPFC_WP_CONTENT_BASENAME.$cache_path.$this->getRewriteBase(true);
+			$document_root_path = '%{DOCUMENT_ROOT}/'.WPFC_WP_CONTENT_BASENAME.$cache_path;
+			$content_path = str_replace(' ', '\\ ', WPFC_WP_CONTENT_DIR).$cache_path.$this->getRewriteBase(true);
+
+			return "RewriteCond %{QUERY_STRING} ".$query_pattern." [NC]\n".
+				   "RewriteCond ".$document_root_path."$1__wpfc_qs__%1/index.html -f [or]\n".
+				   "RewriteCond ".$content_path."$1__wpfc_qs__%1/index.html -f\n".
+				   "RewriteCond %{QUERY_STRING} ".$query_pattern." [NC]\n".
+				   "RewriteRule ^(.*) \"".$base."$1__wpfc_qs__%1/index.html\" [L]\n";
+		}
+
 		public function getHtaccess(){
 			$mobile = "";
 			$loggedInUser = "";
@@ -839,7 +852,11 @@
 			}
 
 			$query_string = "RewriteCond %{QUERY_STRING} !.+ [OR]"."\n".
-							"RewriteCond %{QUERY_STRING} fbclid="."\n";
+							"RewriteCond %{QUERY_STRING} (?:^|&)".WPFC_FACEBOOK_QUERY_PARAM_PATTERN."="." [NC,OR]\n".
+							"RewriteCond %{QUERY_STRING} (?:^|&)(?:".WPFC_YANDEX_QUERY_PARAM_PATTERN.")="." [NC,OR]\n".
+							"RewriteCond %{QUERY_STRING} (?:^|&)".WPFC_GOOGLE_ANALYTICS_QUERY_PARAM_PATTERN."="." [NC,OR]\n".
+							"RewriteCond %{QUERY_STRING} (?:^|&)".WPFC_GOOGLE_ADS_QUERY_PARAM_PATTERN."="." [NC,OR]\n".
+							"RewriteCond %{QUERY_STRING} (?:^|&)".WPFC_GOOGLE_MERCHANT_QUERY_PARAM_PATTERN."="." [NC]\n";
 
 			$data = "# BEGIN WpFastestCache"."\n".
 					"# Modified Time: ".date("d-m-y G:i:s", current_time('timestamp'))."\n".
@@ -858,13 +875,14 @@
 					"RewriteCond %{REQUEST_URI} !(\/){2,}"."\n".
 					"RewriteCond %{THE_REQUEST} !(\/){2,}"."\n".
 					$trailing_slash_rule.
-					$query_string.
 					$loggedInUser.
 					$consent_cookie.
 					"RewriteCond %{HTTP:Cookie} !comment_author_"."\n".
 					//"RewriteCond %{HTTP:Cookie} !woocommerce_items_in_cart"."\n".
 					'RewriteCond %{HTTP:Profile} !^[a-z0-9\"]+ [NC]'."\n".$mobile;
 			
+
+			$data = $data.$query_string;
 
 			if(ABSPATH == "//"){
 				$data = $data."RewriteCond %{DOCUMENT_ROOT}/".WPFC_WP_CONTENT_BASENAME.$cache_path."$1/index.html -f"."\n";
@@ -878,6 +896,44 @@
 			}
 
 			$data = $data.'RewriteRule ^(.*) "/'.$this->getRewriteBase().WPFC_WP_CONTENT_BASENAME.$cache_path.$this->getRewriteBase(true).'$1/index.html" [L]'."\n";
+
+			// XML responses are stored as index.xml. Keep them on the web server
+			// path as well so sitemap/feed requests do not fall back to PHP.
+
+            $data = $data."RewriteCond %{QUERY_STRING} !.+"."\n";
+
+			if(ABSPATH == "//"){
+				$data = $data."RewriteCond %{DOCUMENT_ROOT}/".WPFC_WP_CONTENT_BASENAME.$cache_path."$1/index.xml -f"."\n";
+			}else{
+				$data = $data."RewriteCond %{DOCUMENT_ROOT}/".WPFC_WP_CONTENT_BASENAME.$cache_path."$1/index.xml -f [or]"."\n";
+				$data = $data."RewriteCond ".$tmp_WPFC_WP_CONTENT_DIR.$cache_path.$this->getRewriteBase(true)."$1/index.xml -f"."\n";
+			}
+
+			$data = $data.'RewriteRule ^(.*) "/'.$this->getRewriteBase().WPFC_WP_CONTENT_BASENAME.$cache_path.$this->getRewriteBase(true).'$1/index.xml" [L]'."\n";
+
+			// Add the marker only when allowlisted query-string rules are generated.
+            $query_string_cache_rules = $this->getCacheableQueryStringHtaccessRule($cache_path);
+
+            if($query_string_cache_rules){
+                $query_string_data = "";
+
+                $query_string_exclude_rules = $this->excludeRules();
+
+                // Exclude conditions apply only to the next RewriteRule.
+                if(preg_match('/RewriteCond/', $query_string_exclude_rules)){
+                    $query_string_data .= $query_string_exclude_rules;
+                }
+
+                $query_string_data .= $this->excludeAdminCookie();
+                $query_string_data .= $query_string_cache_rules;
+
+                $query_string_data_xml = str_replace("index.html", "index.xml", $query_string_data);
+
+                // Append all query string rules at the end.
+                $data .= "### Query String Cache Rules ###\n";
+                $data .= $query_string_data;
+                $data .= $query_string_data_xml;
+            }
 			
 			//RewriteRule !/  "/wp-content/cache/all/index.html" [L]
 
@@ -1104,6 +1160,14 @@
 				<h2><?php _e('WP Fastest Cache Options', 'wp-fastest-cache'); ?></h2>
 				
 				<?php settings_errors("wpfc-notice"); ?>
+				<?php
+					/**
+					 * Filters whether the Security beta tab is available in the admin interface.
+					 *
+					 * @param bool $show_security_beta Whether to show the Security beta tab. Default false.
+					 */
+					$show_security_beta = (bool) apply_filters('wpfc_show_security_beta', false);
+				?>
 
 				<div class="tabGroup">
 					<?php
@@ -1120,6 +1184,9 @@
 						array_push($tabs, array("id"=>"wpfc-exclude","title"=>__("Exclude", "wp-fastest-cache" )));
 						array_push($tabs, array("id"=>"wpfc-cdn","title"=>"CDN"));
 						array_push($tabs, array("id"=>"wpfc-db","title"=>"DB"));
+						if($show_security_beta){
+							array_push($tabs, array("id"=>"wpfc-security","title"=>__("Security (Beta)", "wp-fastest-cache" )));
+						}
 
 						foreach ($tabs as $key => $value){
 							$checked = "";
@@ -1138,6 +1205,30 @@
 							echo '<label for="'.esc_html($value["id"]).'">'.esc_html($value["title"]).'</label>'."\n";
 						}
 					?>
+					<script>
+						(function($) {
+							var $tabs = $('.tabGroup input[name="tabGroup1"]');
+
+							$tabs.on('change', function() {
+								if (window.location.hash !== '#' + this.id) {
+									window.location.hash = this.id;
+								}
+							});
+
+							var selectedTab = window.location.hash.substring(1);
+							var selectedInput = selectedTab ? document.getElementById(selectedTab) : null;
+							var $selectedTab = selectedInput && selectedInput.name === 'tabGroup1' ? $(selectedInput) : $();
+
+							if ($selectedTab.length) {
+								$selectedTab.prop('checked', true);
+								$(function() {
+									window.setTimeout(function() {
+										$selectedTab.trigger('change');
+									}, 0);
+								});
+							}
+						})(jQuery);
+					</script>
 				    <br>
 				    <div class="tab1" style="padding-left:10px;">
 						<form method="post" name="wp_manager" action="options.php">
@@ -1231,9 +1322,9 @@
 								<div class="question"><?php _e('Mobile Theme', 'wp-fastest-cache'); ?></div>
 								<div class="inputCon"><input type="checkbox" <?php echo $wpFastestCacheMobileTheme; ?> id="wpFastestCacheMobileTheme" name="wpFastestCacheMobileTheme"><label for="wpFastestCacheMobileTheme"><?php _e("Create cache for mobile theme", "wp-fastest-cache"); ?></label></div>
 								<div class="get-info"><a target="_blank" href="http://www.wpfastestcache.com/premium/mobile-cache/"><img src="<?php echo plugins_url("wp-fastest-cache/images/info.png"); ?>" /></a></div>
-							</div>
+				    </div>
 
-							<?php 
+					<?php
 								$tester_arr_mobile = array(
 									"tr-TR",
 									"tr",
@@ -1981,7 +2072,9 @@
 										<option value="regex">Regular Expression</option>
 
 										<option value="googleanalytics"><?php _e("has Google Analytics Parameters", "wp-fastest-cache"); ?></option>
-										<option value="yandexclickid"><?php _e("has Yandex Click ID Parameters", "wp-fastest-cache"); ?></option>
+										<option value="googleads"><?php _e("has Google Ads Parameters", "wp-fastest-cache"); ?></option>
+										<option value="yandexclickid"><?php _e("has Yandex Metrica Parameters", "wp-fastest-cache"); ?></option>
+										<option value="facebookclickid"><?php _e("has Facebook Click ID Parameters", "wp-fastest-cache"); ?></option>
 										<option value="woocommerce_items_in_cart"><?php _e("has Woocommerce Items in Cart", "wp-fastest-cache"); ?></option>
 								</select>
 							</div>
@@ -2177,11 +2270,13 @@
 				    				jQuery("#revert-loader-toolbar").show();
 				    				jQuery("div[id='wpfc-modal-maxcdn'], div[id='wpfc-modal-other'], div[id='wpfc-modal-photon']").remove();
 
+				    				let wpfc_cdn_nonce = "<?php echo wp_create_nonce("cdn-nonce"); ?>";
+
 					    			jQuery.ajax({
 										type: 'GET', 
 										url: ajaxurl,
 										cache: false,
-										data : {"action": "wpfc_cdn_options"},
+										data : {"action": "wpfc_cdn_options", "nonce" : wpfc_cdn_nonce},
 										dataType : "json",
 										success: function(data){
 											if(data.id){
@@ -2194,7 +2289,7 @@
 											WpfcCDN.init({"id" : jQuery(e.currentTarget).attr("wpfc-cdn-name"),
 							    				"template_main_url" : "<?php echo plugins_url('wp-fastest-cache/templates/cdn'); ?>",
 							    				"values" : data,
-							    				"nonce" : "<?php echo wp_create_nonce("cdn-nonce"); ?>"
+							    				"nonce" : wpfc_cdn_nonce
 							    			});
 
 
@@ -2356,6 +2451,18 @@
 				    	</div>
 				    </div>
 
+				    <?php if($show_security_beta){ ?>
+				    	<div class="tab9" style="padding-left:20px;">
+				    		<?php
+				    			if(function_exists('wpfc_display_logs')){
+				    				wpfc_display_logs();
+				    			}else{
+				    				echo '<p>'.esc_html__('Security module could not be loaded.', 'wp-fastest-cache').'</p>';
+				    			}
+				    		?>
+				    	</div>
+				    <?php } ?>
+
 				    <?php include_once(WPFC_MAIN_PATH."templates/permission_error.html"); ?>
 				    <?php include_once(WPFC_MAIN_PATH."templates/toolbar_settings.php"); ?>
 
@@ -2440,7 +2547,11 @@
 
 		            	<?php if (get_locale() === 'tr_TR') { ?>
 		            		<a href="https://apps.apple.com/tr/app/i-ngilizce-kelimeler-%C3%B6%C4%9Fren/id1492827466?l=tr" target="_blank">
-		            			<img class="visual disable-lazy" src="<?php echo plugins_url("wp-fastest-cache/images/ads/" . rand(1, 6) . ".jpg"); ?>" alt="İngilizce Kelime Öğren!" data-pin-no-hover="true">
+		            			<img class="visual disable-lazy" src="<?php echo plugins_url("wp-fastest-cache/images/ads/" . rand(1, 4) . ".jpg"); ?>" alt="İngilizce Kelime Öğren!" data-pin-no-hover="true">
+		            		</a>
+		            	<?php }else if (get_locale() === 'de_DE') { ?>
+		            		<a href="https://apps.apple.com/de/app/englische-w%C3%B6rter-lernen/id1492827466" target="_blank">
+		            			<img class="visual disable-lazy" src="<?php echo plugins_url("wp-fastest-cache/images/ads/" . rand(1, 4) . "-de.jpg"); ?>" alt="Englische Wörter Lernen" data-pin-no-hover="true">
 		            		</a>
 		            	<?php }else{ ?>
 			                <div data-variant="7361" class="sticky-common-banner">

@@ -14,7 +14,9 @@ use Google\Site_Kit\Context;
 use Google\Site_Kit\Core\Authentication\Clients\OAuth_Client;
 use Google\Site_Kit\Core\Authentication\Exception\Exchange_Site_Code_Exception;
 use Google\Site_Kit\Core\Authentication\Exception\Missing_Verification_Exception;
+use Google\Site_Kit\Core\Key_Metrics\Key_Metrics_Setup_Is_Widget_Area_Hidden;
 use Google\Site_Kit\Core\Permissions\Permissions;
+use Google\Site_Kit\Core\Storage\Options;
 use Google\Site_Kit\Core\Storage\User_Options;
 use Google\Site_Kit\Core\Util\Remote_Features;
 
@@ -118,14 +120,23 @@ class Setup {
 	 * Composes the oAuth proxy get help link.
 	 *
 	 * @since 1.81.0
+	 * @since 1.167.0 Added support for custom error codes.
 	 *
+	 * @param string|null $error_code The error code. Optional. Defaults to null.
 	 * @return string The get help link.
 	 */
-	private function get_oauth_proxy_failed_help_link() {
+	private function get_oauth_proxy_failed_help_link( $error_code = null ) {
+		// Map `request_failed` to the error ID `request_to_auth_proxy_failed` for backwards compatibility.
+		if ( null === $error_code || 'request_failed' === $error_code ) {
+			$error_id = 'request_to_auth_proxy_failed';
+		} else {
+			$error_id = $error_code;
+		}
+
 		return sprintf(
 			/* translators: 1: Support link URL. 2: Get help string. */
 			__( '<a href="%1$s" target="_blank">%2$s</a>', 'google-site-kit' ),
-			esc_url( add_query_arg( 'error_id', 'request_to_auth_proxy_failed', $this->proxy_support_link_url ) ),
+			esc_url( add_query_arg( 'error_id', $error_id, $this->proxy_support_link_url ) ),
 			esc_html__( 'Get help', 'google-site-kit' )
 		);
 	}
@@ -134,9 +145,10 @@ class Setup {
 	 * Handles the setup start action, taking the user to the proxy setup screen.
 	 *
 	 * @since 1.48.0
+	 * @since 1.193.0 Hides the Key Metrics widget area only during the site's first sign-in.
 	 */
 	public function handle_action_setup_start() {
-		$nonce        = htmlspecialchars( $this->context->input()->filter( INPUT_GET, 'nonce' ) ?? '' );
+		$nonce        = htmlspecialchars( $this->context->input()->filter( INPUT_GET, 'nonce' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
 		$redirect_url = $this->context->input()->filter( INPUT_GET, 'redirect', FILTER_DEFAULT );
 
 		$this->verify_nonce( $nonce, Google_Proxy::ACTION_SETUP_START );
@@ -156,8 +168,6 @@ class Setup {
 			? $this->google_proxy->sync_site_fields( $this->credentials, 'sync' )
 			: $this->google_proxy->register_site( 'sync' );
 
-		$oauth_proxy_failed_help_link = $this->get_oauth_proxy_failed_help_link();
-
 		if ( is_wp_error( $oauth_setup_redirect ) ) {
 			$error_message = $oauth_setup_redirect->get_error_message();
 			if ( empty( $error_message ) ) {
@@ -170,7 +180,7 @@ class Setup {
 					esc_html__( 'The request to the authentication proxy has failed with an error: %1$s %2$s.', 'google-site-kit' ),
 					esc_html( $error_message ),
 					wp_kses(
-						$oauth_proxy_failed_help_link,
+						$this->get_oauth_proxy_failed_help_link( $oauth_setup_redirect->get_error_code() ),
 						array(
 							'a' => array(
 								'href'   => array(),
@@ -188,7 +198,7 @@ class Setup {
 					/* translators: %s: Get help link. */
 					esc_html__( 'The request to the authentication proxy has failed. Please, try again later. %s.', 'google-site-kit' ),
 					wp_kses(
-						$oauth_proxy_failed_help_link,
+						$this->get_oauth_proxy_failed_help_link(),
 						array(
 							'a' => array(
 								'href'   => array(),
@@ -204,6 +214,14 @@ class Setup {
 			$this->user_options->set( OAuth_Client::OPTION_REDIRECT_URL, $redirect_url );
 		}
 
+		// Hide Key Metrics until Analytics is connected, but only during the
+		// site's first sign-in, before it has proxy credentials. The option is
+		// site-wide, so later sign-ins must leave it as it is.
+		if ( ! $this->credentials->has() ) {
+			$key_metrics_setup_is_widget_area_hidden = new Key_Metrics_Setup_Is_Widget_Area_Hidden( new Options( $this->context ) );
+			$key_metrics_setup_is_widget_area_hidden->set( true );
+		}
+
 		wp_safe_redirect( $oauth_setup_redirect );
 		exit;
 	}
@@ -216,12 +234,12 @@ class Setup {
 	 */
 	public function handle_action_verify() {
 		$input               = $this->context->input();
-		$step                = htmlspecialchars( $input->filter( INPUT_GET, 'step' ) ?? '' );
-		$nonce               = htmlspecialchars( $input->filter( INPUT_GET, 'nonce' ) ?? '' );
-		$code                = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_code' ) ?? '' );
-		$site_code           = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_site_code' ) ?? '' );
-		$verification_token  = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_verification_token' ) ?? '' );
-		$verification_method = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_verification_token_type' ) ?? '' );
+		$step                = htmlspecialchars( $input->filter( INPUT_GET, 'step' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$nonce               = htmlspecialchars( $input->filter( INPUT_GET, 'nonce' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$code                = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_code' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$site_code           = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_site_code' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$verification_token  = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_verification_token' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$verification_method = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_verification_token_type' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
 
 		$this->verify_nonce( $nonce );
 
@@ -275,10 +293,10 @@ class Setup {
 	 */
 	public function handle_action_exchange_site_code() {
 		$input     = $this->context->input();
-		$step      = htmlspecialchars( $input->filter( INPUT_GET, 'step' ) ?? '' );
-		$nonce     = htmlspecialchars( $input->filter( INPUT_GET, 'nonce' ) ?? '' );
-		$code      = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_code' ) ?? '' );
-		$site_code = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_site_code' ) ?? '' );
+		$step      = htmlspecialchars( $input->filter( INPUT_GET, 'step' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$nonce     = htmlspecialchars( $input->filter( INPUT_GET, 'nonce' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$code      = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_code' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
+		$site_code = htmlspecialchars( $input->filter( INPUT_GET, 'googlesitekit_site_code' ) ?? '', ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML401 );
 
 		$this->verify_nonce( $nonce );
 
@@ -308,7 +326,7 @@ class Setup {
 	 * Verifies the given nonce for a setup action.
 	 *
 	 * The nonce passed from the proxy will always be the one initially provided to it.
-	 * {@see Google_Proxy::setup_url()}
+	 * {@see Google_Proxy::setup_url()}.
 	 *
 	 * @since 1.48.0
 	 *
@@ -365,7 +383,7 @@ class Setup {
 
 			$this->user_options->set( OAuth_Client::OPTION_ERROR_CODE, $error_code );
 
-			throw new Exchange_Site_Code_Exception( $error_code );
+			throw new Exchange_Site_Code_Exception( $error_code ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- Returned to the browser as JSON via WP_Error, escaping would show HTML entities to the user.
 		}
 
 		$this->credentials->set(

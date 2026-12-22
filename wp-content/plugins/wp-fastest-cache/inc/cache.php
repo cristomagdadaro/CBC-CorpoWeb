@@ -80,6 +80,51 @@
 			}
 		}
 
+		/*
+		 * Returns true when every query-string parameter in the current request is
+		 * explicitly allowed to have its own cache entry.
+		 *
+		 * Example usage in wp-config.php:
+		 * define('WPFC_CACHE_QUERYSTRING_PARAMS', array('lang', 'currency'));
+		 *
+		 * A comma-separated string is also accepted to make the setting convenient
+		 * for installations which keep their constants in environment variables.
+		 */
+		public function has_cacheable_query_string_params(){
+			if(!isset($_SERVER["QUERY_STRING"]) || !$_SERVER["QUERY_STRING"]){
+				return false;
+			}
+
+			$allowed_params = $this->getCacheableQueryStringParams();
+
+            array_push($allowed_params, "amp");
+
+			if(!$allowed_params){
+				return false;
+			}
+
+			$allowed_params = array_flip($allowed_params);
+			$query_params = explode("&", $_SERVER["QUERY_STRING"]);
+
+			foreach($query_params as $query_param){
+				$query_param_parts = explode("=", $query_param, 2);
+				$query_param_name = rawurldecode($query_param_parts[0]);
+				$query_param_value = isset($query_param_parts[1]) ? $query_param_parts[1] : '';
+
+				if($query_param_name === "" || !isset($allowed_params[$query_param_name])){
+					return false;
+				}
+
+				// The query string is later embedded in a cache filesystem path and
+				// in an Apache rewrite target. Only allow path-safe values here.
+				if(!preg_match('/\A[A-Za-z0-9_-]*\z/D', $query_param_value)){
+					return false;
+				}
+			}
+
+			return true;
+		}
+
 		public function set_cache_file_path(){
 			$type = "all";
 
@@ -95,7 +140,7 @@
 				}else if(isset($_SERVER["REDIRECT_URL"]) && $_SERVER["REDIRECT_URL"] != "/index.php"){
                     $redirect_url =  $_SERVER["REDIRECT_URL"];
 
-                    if(isset($_SERVER["REDIRECT_QUERY_STRING"]) && defined('WPFC_CACHE_QUERYSTRING') && WPFC_CACHE_QUERYSTRING){
+					if(isset($_SERVER["REDIRECT_QUERY_STRING"]) && $this->has_cacheable_query_string_params() ){
                         $redirect_url .= "?".$_SERVER["REDIRECT_QUERY_STRING"];
                     }
 
@@ -128,19 +173,19 @@
 				if(!preg_match("/\.(html|xml)/i", $_SERVER["REQUEST_URI"])){
 					if($this->is_trailing_slash()){
 						if(!preg_match("/\/$/", $_SERVER["REQUEST_URI"])){
-							if(isset($_SERVER["QUERY_STRING"]) && $_SERVER["QUERY_STRING"] && defined('WPFC_CACHE_QUERYSTRING') && WPFC_CACHE_QUERYSTRING){
-							
-							}else if(preg_match("/y(ad|s)?clid\=/i", $this->cacheFilePath)){
+							if($this->has_cacheable_query_string_params()){
+								
+							}else if(preg_match("/[?&](".WPFC_YANDEX_QUERY_PARAM_PATTERN.")=/i", $this->cacheFilePath)){
 								// yclid
 								// yadclid
 								// ysclid
-							}else if(preg_match("/gclid\=/i", $this->cacheFilePath)){
+							}else if(preg_match("/".WPFC_GOOGLE_ADS_QUERY_PARAM_PATTERN."\=/i", $this->cacheFilePath)){
 								
-							}else if(preg_match("/fbclid\=/i", $this->cacheFilePath)){
+							}else if(preg_match("/".WPFC_FACEBOOK_QUERY_PARAM_PATTERN."\=/i", $this->cacheFilePath)){
 
-							}else if(preg_match("/utm_(source|medium|campaign|content|term)/i", $this->cacheFilePath)){
+							}else if(preg_match("/".WPFC_GOOGLE_ANALYTICS_QUERY_PARAM_PATTERN."/i", $this->cacheFilePath)){
 
-							}else if(preg_match("/srsltid\=/i", $this->cacheFilePath)){
+							}else if(preg_match("/".WPFC_GOOGLE_MERCHANT_QUERY_PARAM_PATTERN."\=/i", $this->cacheFilePath)){
 
 							}else{
 								$this->cacheFilePath = false;
@@ -154,9 +199,18 @@
 			
 			$this->remove_url_paramters();
 
+			$this->cacheFilePath = trim($this->cacheFilePath);
+
 			// to decode path if it is not utf-8
 			if($this->cacheFilePath){
 				$this->cacheFilePath = urldecode($this->cacheFilePath);
+			}
+
+			// A literal question mark starts the query string in an Apache
+			// rewrite substitution. Replace it with a safe path marker so
+			// allowlisted query-string cache files can also be served by .htaccess.
+			if($this->cacheFilePath && $this->has_cacheable_query_string_params()){
+				$this->cacheFilePath = preg_replace('/\?/', '__wpfc_qs__', $this->cacheFilePath, 1);
 			}
 
 			// for security
@@ -165,6 +219,10 @@
 			}
 
 			if(preg_match("/\/{2,}/", $this->cacheFilePath)){
+				$this->cacheFilePath = false;
+			}
+
+			if($this->cacheFilePath == "/"){
 				$this->cacheFilePath = false;
 			}
 
@@ -190,13 +248,28 @@
 
 				foreach ($query_params as $key => $query_param) {
 
-					//to remove query strings for cache if Google Click Identifier are set
-					if(preg_match("/^gclid\=/i", $query_param)){
+					// Google Ads Click & Conversion Parameters
+					if(preg_match("/^(".WPFC_GOOGLE_ADS_QUERY_PARAM_PATTERN.")\=/i", $query_param)){
+						continue;
+					}
+
+					// Google Analytics / GA4 Parameters
+					if(preg_match("/^(_ga|_gid|_gl|_gac)\=/i", $query_param)){
+						continue;
+					}
+
+					// Google UTM Campaign Parameters
+					if(preg_match("/^".WPFC_GOOGLE_ANALYTICS_QUERY_PARAM_PATTERN."=/i", $query_param)){
+						continue;
+					}
+
+					// Google Merchant Center
+					if(preg_match("/^".WPFC_GOOGLE_MERCHANT_QUERY_PARAM_PATTERN."\=/i", $query_param)){
 						continue;
 					}
 
 					//to remove query strings for cache if Yandex parameters are set
-					if(preg_match("/^y(ad|s)?clid\=/i", $query_param)){
+					if(preg_match("/^(".WPFC_YANDEX_QUERY_PARAM_PATTERN.")=/i", $query_param)){
 						// yclid
 						// yadclid
 						// ysclid
@@ -205,17 +278,7 @@
 					}
 
 					//to remove query strings for cache if facebook parameters are set
-					if(preg_match("/^fbclid\=/i", $query_param)){
-						continue;
-					}
-
-					//to remove query strings for cache if google analytics parameters are set
-					if(preg_match("/^utm_(source|medium|campaign|content|term)/i", $query_param)){
-						continue;
-					}
-
-					//to remove query strings for cache if google merchant center parameters are set
-					if(preg_match("/^srsltid\=/i", $query_param)){
+					if(preg_match("/^".WPFC_FACEBOOK_QUERY_PARAM_PATTERN."\=/i", $query_param)){
 						continue;
 					}
 
@@ -229,9 +292,6 @@
 						$this->cacheFilePath = preg_replace("/\/*\?.+/", "", $this->cacheFilePath);
 						$this->cacheFilePath = $this->cacheFilePath."/";
 
-						if(!defined('WPFC_CACHE_QUERYSTRING')){
-							define('WPFC_CACHE_QUERYSTRING', true);
-						}
 					}
 				}
 			}
@@ -279,11 +339,25 @@
 
 		public function createCache(){		
 			if(isset($this->options->wpFastestCacheStatus)){
+				if(defined("WP_INSTALLING") && WP_INSTALLING){
+					return 0;
+				}
+
+				foreach((array)$_COOKIE as $cookie_key => $cookie_value){
+					if(preg_match("/^wp-activate-/", $cookie_key)){
+						return 0;
+					}
+				}
 
 				// to exclude static pdf files
 				if(preg_match("/\.pdf$/i", $_SERVER["REQUEST_URI"])){
 					return 0;
 				}
+
+                // Block requests containing null byte injection attempts (%00 encoded or actual \0 character)
+                if (strpos($_SERVER["REQUEST_URI"], '%00') !== false || strpos($_SERVER["REQUEST_URI"], "\0") !== false) {
+                    return 0;
+                }
 
 				// to check logged-in user
 				if(isset($this->options->wpFastestCacheLoggedInUser) && $this->options->wpFastestCacheLoggedInUser == "on"){
@@ -326,11 +400,16 @@
 					}
 				}
 
-				if(preg_match("/\?/", $_SERVER["REQUEST_URI"]) && !preg_match("/\/\?fdx\_switcher\=true/", $_SERVER["REQUEST_URI"])){ // for WP Mobile Edition
-					if(preg_match("/\?amp(\=1)?/i", $_SERVER["REQUEST_URI"])){
-						//
-					}else if(defined('WPFC_CACHE_QUERYSTRING') && WPFC_CACHE_QUERYSTRING){
-						//
+				if(isset($_SERVER["QUERY_STRING"]) && !empty($_SERVER["QUERY_STRING"])){
+					
+                    if(preg_match("/amp=/i", $_SERVER["QUERY_STRING"])){
+
+                        if(!preg_match("/^amp=1$/i", $_SERVER["QUERY_STRING"])){
+                            return 0;
+                        }
+
+					}else if($this->has_cacheable_query_string_params()){
+						// Allowed query-string URLs are cached separately by set_cache_file_path().
 					}else if(isset($_GET["wc-api"]) && $_GET["wc-api"]){
 						//
 					}else{
@@ -458,12 +537,6 @@
 								}else{
 									$create_cache = false;
 								}
-							}else if($this->isPluginActive('any-mobile-theme-switcher/any-mobile-theme-switcher.php')){
-								if($this->is_anymobilethemeswitcher_mobile()){
-									$create_cache = true;
-								}else{
-									$create_cache = false;
-								}
 							}else{
 								if((preg_match('/iPhone/', $_SERVER['HTTP_USER_AGENT']) && preg_match('/Mobile/', $_SERVER['HTTP_USER_AGENT'])) || (preg_match('/Android/', $_SERVER['HTTP_USER_AGENT']) && preg_match('/Mobile/', $_SERVER['HTTP_USER_AGENT']))){
 									$create_cache = true;
@@ -553,9 +626,14 @@
 		}
 
 		public function ignored($buffer){
+			if(isset($GLOBALS["pagenow"]) && $GLOBALS["pagenow"] === "wp-activate.php"){
+				return true;
+			}
+
 			$list = array(
 						"\/wp\-comments\-post\.php",
 						"\/wp\-login\.php",
+						"\/wp\-activate\.php",
 						"\/robots\.txt",
 						"\/wp\-cron\.php",
 						"\/wp\-content",
@@ -619,7 +697,7 @@
 					$value->type = isset($value->type) ? $value->type : "page";
 
 					if($value->prefix == "yandexclickid"){
-						if(preg_match("/y(ad|s)?clid\=/i", $request_url)){
+						if(preg_match("/[?&](".WPFC_YANDEX_QUERY_PARAM_PATTERN.")=/i", $request_url)){
 							// yclid
 							// yadclid
 							// ysclid
@@ -627,7 +705,15 @@
 							return true;
 						}
 					}else if($value->prefix == "googleanalytics"){
-						if(preg_match("/utm_(source|medium|campaign|content|term)/i", $request_url)){
+						if(preg_match("/".WPFC_GOOGLE_ANALYTICS_QUERY_PARAM_PATTERN."/i", $request_url)){
+							return true;
+						}
+					}else if($value->prefix == "googleads"){
+						if(preg_match("/(?:^|[?&])".WPFC_GOOGLE_ADS_QUERY_PARAM_PATTERN."=/i", $request_url)){
+							return true;
+						}
+					}else if($value->prefix == "facebookclickid"){
+						if(preg_match("/(?:^|[?&])".WPFC_FACEBOOK_QUERY_PARAM_PATTERN."=/i", $request_url)){
 							return true;
 						}
 					}else if(isset($value->prefix) && $value->prefix && ($value->type == "page")){
@@ -670,11 +756,26 @@
 							return true;
 						}
 					}else if($value->type == "cookie"){
-						if(isset($_SERVER['HTTP_COOKIE'])){
-							if(preg_match("/".preg_quote($value->content, "/")."/i", $_SERVER['HTTP_COOKIE'])){
+						if($value->prefix == "woocommerce_items_in_cart"){
+							if(isset($_COOKIE['woocommerce_items_in_cart'])){
 								return true;
 							}
+						}else if(isset($_SERVER['HTTP_COOKIE'])){
+
+							if($value->prefix == "regex"){
+								if(preg_match("/".$value->content."/i", $_SERVER['HTTP_COOKIE'])){
+									return true;
+								}
+							}
+
+							if($value->prefix == "contain"){
+								if(preg_match("/".preg_quote($value->content, "/")."/i", $_SERVER['HTTP_COOKIE'])){
+									return true;
+								}
+							}
+
 						}
+						
 					}
 				}
 				
@@ -743,6 +844,32 @@
 			}
 		}
 
+		public function has_non_cacheable_headers(){
+			if(!function_exists("headers_list")){
+				return false;
+			}
+
+			foreach(headers_list() as $header){
+				if(preg_match("/^Set-Cookie\s*:/i", $header)){
+					return true;
+				}
+
+				if(preg_match("/^Cache-Control\s*:\s*.*(?:no-store|private|no-cache)/i", $header)){
+					return true;
+				}
+
+				if(preg_match("/^Expires\s*:\s*(.+)$/i", $header, $matches)){
+					$expires = strtotime($matches[1]);
+
+					if($expires !== false && $expires < time()){
+						return true;
+					}
+				}
+			}
+
+			return false;
+		}
+
 		public function last_error($buffer = false){
 			if(function_exists("http_response_code") && (http_response_code() === 404)){
 				return true;
@@ -790,6 +917,13 @@
 
 				return $buffer."<!-- DONOTCACHEPAGE is defined as TRUE -->";
 			}
+
+            // Do not create cache for WooCommerce cart sessions.
+            if (isset($_COOKIE["woocommerce_items_in_cart"])) {
+                $buffer = $this->cdn_rewrite($buffer);
+
+                return $buffer;
+            }
 
 
 			if($this->exclude_page($buffer)){
@@ -990,6 +1124,12 @@
 						return $buffer."<!-- Cache has NOT been created due to optimized resource -->";
 					}
 
+                    /*
+					if($this->has_non_cacheable_headers()){
+						return $content."<!-- Cache has NOT been created due to non-cacheable headers -->";
+					}
+                    */
+
 					if($this->cacheFilePath){
 						if($this->is_html()){
 
@@ -1027,51 +1167,84 @@
 			}
 		}
 
-		public function fix_pre_tag($content, $buffer){
-			if(preg_match("/<pre[^\>]*>/i", $buffer)){
-				preg_match_all("/<pre[^\>]*>((?!<\/pre>).)+<\/pre>/is", $buffer, $pre_buffer);
-				preg_match_all("/<pre[^\>]*>((?!<\/pre>).)+<\/pre>/is", $content, $pre_content);
 
-				if(isset($pre_content[0]) && isset($pre_content[0][0])){
-					foreach ($pre_content[0] as $key => $value){
-						if(isset($pre_buffer[0][$key])){
-							/*
-							location ~ / {
-							    set $path /path/$1/index.html;
-							}
-							*/
-							$pre_buffer[0][$key] = preg_replace('/\$(\d)/', '\\\$$1', $pre_buffer[0][$key]);
+		public function find_tags($data, $start_string, $end_string){
 
-							/*
-							\\\
-							*/
-							$pre_buffer[0][$key] = preg_replace('/\\\\\\\\\\\/', '\\\\\\\\\\\\\\', $pre_buffer[0][$key]);
+			$list = array();
+			$start_index = false;
+			$end_index = false;
 
-							/*
-							\\
-							*/
-							$pre_buffer[0][$key] = preg_replace('/\\\\\\\\/', '\\\\\\\\\\', $pre_buffer[0][$key]);
+			for($i = 0; $i < strlen( $data ); $i++) {
+			    if(substr($data, $i, strlen($start_string)) == $start_string){
+			    	$start_index = $i;
+				}
 
-							/*
-							/\
-							*/
-							$pre_buffer[0][$key] = preg_replace('/\/\\\\/', '/\\\\\\', $pre_buffer[0][$key]);
+				if($start_index && $i > $start_index){
+					if(substr($data, $i, strlen($end_string)) == $end_string){
+						$end_index = $i + strlen($end_string)-1;
+						$text = substr($data, $start_index, ($end_index-$start_index + 1));
+						
 
-							$content = preg_replace("/".preg_quote($value, "/")."/", $pre_buffer[0][$key], $content);
-						}
+						array_push($list, array("start" => $start_index, "end" => $end_index, "text" => $text));
+
+
+						$start_index = false;
+						$end_index = false;
 					}
 				}
 			}
-			
-			return $content;
+
+			return $list;
 		}
+
+		public function fix_pre_tag($content, $buffer){
+
+		    // Check if buffer contains any <pre> tag
+		    if(!preg_match("/<pre[^\>]*>/i", $buffer)){
+		        return $content;
+		    }
+
+		    // Extract <pre> blocks from buffer
+		    $pre_buffer = $this->find_tags($buffer, "<pre", "</pre>");
+
+		    // Extract <pre> blocks from content
+		    $pre_content = $this->find_tags($content, "<pre", "</pre>");
+
+		    // If either side has no <pre> blocks, do nothing
+		    if(empty($pre_buffer) || empty($pre_content)){
+		        return $content;
+		    }
+
+		    // Reverse the order to avoid index shifting during replacement
+		    $pre_content = array_reverse($pre_content, true);
+
+		    foreach ($pre_content as $key => $value){
+		        if(isset($pre_buffer[$key])){
+
+		            // New <pre> block that will replace the old one
+		            $replace_text = $pre_buffer[$key]["text"];
+
+		            // Replace the original <pre> block in the content with the buffer's block
+		            $content = substr_replace(
+		                $content,
+		                $replace_text,
+		                $value["start"],
+		                ($value["end"] - $value["start"] + 1)
+		            );
+		        }
+		    }
+
+		    return $content;
+		}
+
+
 
 		public function cdn_rewrite($content){
 			if($this->cdn){
 				$content = preg_replace_callback("/(srcset|src|href|data-vc-parallax-image|data-bg|data-bg-webp|data-fullurl|data-mobileurl|data-img-url|data-cvpsrc|data-cvpset|data-thumb|data-bg-url|data-large_image|data-lazyload|data-lazy|data-source-url|data-srcsmall|data-srclarge|data-srcfull|data-slide-img|data-lazy-original)\s{0,2}\=\s{0,2}[\'\"]([^\'\"]+)[\'\"]/i", array($this, 'cdn_replace_urls'), $content);
 
 				//url()
-				$content = preg_replace_callback("/(url)\(([^\)\>]+)\)/i", array($this, 'cdn_replace_urls'), $content);
+				$content = preg_replace_callback("/(url)\s*\(([^\)\>]+)\)/i", array($this, 'cdn_replace_urls'), $content);
 
 				//{"concatemoji":"http:\/\/your_url.com\/wp-includes\/js\/wp-emoji-release.min.js?ver=4.7"}
 				$content = preg_replace_callback("/\{\"concatemoji\"\:\"[^\"]+\"\}/i", array($this, 'cdn_replace_urls'), $content);
@@ -1402,45 +1575,6 @@
 			return false;
 		}
 
-		public function is_anymobilethemeswitcher_mobile(){
-			// https://plugins.svn.wordpress.org/any-mobile-theme-switcher/tags/1.9/any-mobile-theme-switcher.php
-			$user_agent = $_SERVER['HTTP_USER_AGENT'];
 
-			switch(true){
-				case (preg_match('/ipad/i',$user_agent));
-					return true;     
-				break;
-
-				case (preg_match('/ipod/i',$user_agent)||preg_match('/iphone/i',$user_agent));
-					return true;     
-				break;
-
-				case (preg_match('/android/i',$user_agent) && preg_match('/mobile/i',$user_agent));
-					return true;
-				break;
-
-				case (preg_match('/opera mini/i',$user_agent));
-					return true;     
-				break;
-
-				case (preg_match('/blackberry/i',$user_agent));
-					return true;     
-				break;
-
-				case (preg_match('/(pre\/|palm os|palm|hiptop|avantgo|plucker|xiino|blazer|elaine)/i',$user_agent));
-					return true;     
-				break;
-
-				case (preg_match('/(iris|3g_t|windows ce|opera mobi|windows ce; smartphone;|windows ce; iemobile)/i',$user_agent));
-					return true;     
-				break;
-
-				case (preg_match('/(mini 9.5|vx1000|lge |m800|e860|u940|ux840|compal|wireless| mobi|ahong|lg380|lgku|lgu900|lg210|lg47|lg920|lg840|lg370|sam-r|mg50|s55|g83|t66|vx400|mk99|d615|d763|el370|sl900|mp500|samu3|samu4|vx10|xda_|samu5|samu6|samu7|samu9|a615|b832|m881|s920|n210|s700|c-810|_h797|mob-x|sk16d|848b|mowser|s580|r800|471x|v120|rim8|c500foma:|160x|x160|480x|x640|t503|w839|i250|sprint|w398samr810|m5252|c7100|mt126|x225|s5330|s820|htil-g1|fly v71|s302|-x113|novarra|k610i|-three|8325rc|8352rc|sanyo|vx54|c888|nx250|n120|mtk |c5588|s710|t880|c5005|i;458x|p404i|s210|c5100|teleca|s940|c500|s590|foma|samsu|vx8|vx9|a1000|_mms|myx|a700|gu1100|bc831|e300|ems100|me701|me702m-three|sd588|s800|8325rc|ac831|mw200|brew |d88|htc\/|htc_touch|355x|m50|km100|d736|p-9521|telco|sl74|ktouch|m4u\/|me702|8325rc|kddi|phone|lg |sonyericsson|samsung|240x|x320|vx10|nokia|sony cmd|motorola|up.browser|up.link|mmp|symbian|smartphone|midp|wap|vodafone|o2|pocket|kindle|mobile|psp|treo)/i',$user_agent)); 
-					return true;
-				break;
-			}
-
-			return false;
-		}
 	}
 ?>

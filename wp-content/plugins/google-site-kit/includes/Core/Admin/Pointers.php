@@ -10,7 +10,7 @@
 
 namespace Google\Site_Kit\Core\Admin;
 
-use Google\Site_Kit\Core\Util\BC_Functions;
+use Google\Site_Kit\Core\Assets\Script_Data;
 use Google\Site_Kit\Core\Util\Method_Proxy_Trait;
 
 /**
@@ -25,18 +25,52 @@ class Pointers {
 	use Method_Proxy_Trait;
 
 	/**
+	 * Pointers that are active on the current admin screen.
+	 *
+	 * @since 1.193.0
+	 * @var Pointer[]
+	 */
+	private $active_pointers = array();
+
+	/**
 	 * Registers functionality through WordPress hooks.
 	 *
 	 * @since 1.83.0
+	 * @since 1.193.0 Registers the pointers data script.
 	 */
 	public function register() {
-		add_action( 'admin_enqueue_scripts', $this->get_method_proxy( 'enqueue_pointers' ) );
+		add_filter( 'googlesitekit_assets', $this->get_method_proxy( 'add_assets' ) );
+		// Runs after Assets registers its scripts on the same hook.
+		add_action( 'admin_enqueue_scripts', $this->get_method_proxy( 'enqueue_pointers' ), 11 );
+	}
+
+	/**
+	 * Adds the pointers data script to the list of Site Kit assets.
+	 *
+	 * @since 1.193.0
+	 *
+	 * @param array $assets List of Asset instances.
+	 * @return array Filtered list of Asset instances.
+	 */
+	private function add_assets( $assets ) {
+		$assets[] = new Script_Data(
+			'googlesitekit-admin-pointers-data',
+			array(
+				'global'        => '_googlesitekitAdminPointersData',
+				'data_callback' => function () {
+					return $this->get_active_pointers_data();
+				},
+			)
+		);
+
+		return $assets;
 	}
 
 	/**
 	 * Enqueues pointer scripts.
 	 *
 	 * @since 1.83.0
+	 * @since 1.193.0 Enqueues the admin pointers script instead of printing inline scripts.
 	 *
 	 * @param string $hook_suffix The current admin page.
 	 */
@@ -50,28 +84,21 @@ class Pointers {
 			return;
 		}
 
-		$active_pointers = array_filter(
+		$this->active_pointers = array_filter(
 			$pointers,
 			function ( Pointer $pointer ) use ( $hook_suffix ) {
 				return $pointer->is_active( $hook_suffix );
 			}
 		);
 
-		if ( empty( $active_pointers ) ) {
+		if ( empty( $this->active_pointers ) ) {
 			return;
 		}
 
 		wp_enqueue_style( 'wp-pointer' );
-		wp_enqueue_script( 'wp-pointer' );
-
-		add_action(
-			'admin_print_footer_scripts',
-			function () use ( $active_pointers ) {
-				foreach ( $active_pointers as $pointer ) {
-					$this->print_pointer_script( $pointer );
-				}
-			}
-		);
+		// Dashboard styles are required where pointers are used to ensure proper styling.
+		wp_enqueue_style( 'googlesitekit-wp-dashboard-css' );
+		wp_enqueue_script( 'googlesitekit-admin-pointers' );
 	}
 
 	/**
@@ -100,51 +127,89 @@ class Pointers {
 	}
 
 	/**
-	 * Prints script for a given pointer.
+	 * Gets the data for all active pointers that have content.
 	 *
-	 * @since 1.83.0
+	 * @since 1.193.0
 	 *
-	 * @param Pointer $pointer Pointer to print.
+	 * @return array List of pointer data.
 	 */
-	private function print_pointer_script( $pointer ) {
-		$content = $pointer->get_content();
-		if ( empty( $content ) ) {
-			return;
+	private function get_active_pointers_data() {
+		$data = array();
+
+		foreach ( $this->active_pointers as $pointer ) {
+			$pointer_data = $this->get_pointer_data( $pointer );
+			if ( $pointer_data ) {
+				$data[] = $pointer_data;
+			}
 		}
 
-		$slug = $pointer->get_slug();
+		return $data;
+	}
 
-		BC_Functions::wp_print_inline_script_tag(
-			sprintf(
-				'
-				jQuery( function() {
-					var options = {
-						content: "<h3>%s</h3>%s",
-						position: %s,
-						pointerWidth: 420,
-						close: function() {
-							jQuery.post(
-								window.ajaxurl,
-								{
-									pointer: "%s",
-									action:  "dismiss-wp-pointer",
-								}
-							);
-						}
-					};
+	/**
+	 * Gets the data the admin pointers script needs to render a pointer.
+	 *
+	 * @since 1.193.0
+	 *
+	 * @param Pointer $pointer Pointer to get data for.
+	 * @return array|null Pointer data, or null if the pointer has no content.
+	 */
+	private function get_pointer_data( Pointer $pointer ) {
+		$content = $pointer->get_content();
+		if ( empty( $content ) ) {
+			return null;
+		}
 
-					jQuery( "#%s" ).pointer( options ).pointer( "open" );
-				} );
-				',
-				esc_js( $pointer->get_title() ),
-				$content,
-				wp_json_encode( $pointer->get_position() ),
-				esc_js( $slug ),
-				esc_js( $pointer->get_target_id() )
+		$buttons = $pointer->get_buttons();
+		if ( $buttons ) {
+			// Content including buttons escaped below with wp_kses.
+			$content .= '<div class="googlesitekit-pointer-buttons">' . $buttons . '</div>';
+		}
+
+		$class = array( 'wp-pointer', sanitize_html_class( $pointer->get_slug() ) );
+
+		if ( $pointer->get_class() ) {
+			$class[] = $pointer->get_class();
+		}
+
+		$kses_title = array(
+			'span'   => array( 'class' => array() ),
+			'button' => array(
+				'class'       => array(),
+				'type'        => array(),
+				'data-action' => array(),
 			),
-			array(
-				'id' => $slug,
-			)
+		);
+
+		$kses_content = array(
+			'a'      => array(
+				'href'        => array(),
+				'class'       => array(),
+				'target'      => array(),
+				'rel'         => array(),
+				'data-action' => array(),
+			),
+			'h4'     => array(),
+			'p'      => array( 'class' => array() ),
+			'br'     => array(),
+			'strong' => array(),
+			'em'     => array(),
+			'button' => array(
+				'class'       => array(),
+				'type'        => array(),
+				'data-action' => array(),
+			),
+			'div'    => array( 'class' => array() ),
+		);
+
+		return array(
+			'slug'     => $pointer->get_slug(),
+			'class'    => implode( ' ', $class ),
+			'targetID' => $pointer->get_target_id(),
+			'title'    => wp_kses( $pointer->get_title(), $kses_title ),
+			'content'  => wp_kses( $content, $kses_content ),
+			'position' => $pointer->get_position(),
+			'tracking' => $pointer->get_tracking() ?: null,
 		);
 	}
 }
