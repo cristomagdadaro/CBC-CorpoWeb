@@ -54,6 +54,11 @@ function gwt_wp_wp_title( $title, $sep ) {
 	if ( is_feed() )
 		return $title;
 
+	if ( defined( 'WPSEO_VERSION' ) ) {
+		$seo_title = wp_get_document_title();
+		return $seo_title ? $seo_title : $title;
+	}
+
 	// Add the blog name
 	$title .= get_bloginfo( 'name' );
 

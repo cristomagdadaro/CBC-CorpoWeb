@@ -791,9 +791,9 @@ function cbc_ca_events_list_shortcode( $atts ) {
     $type = sanitize_text_field( $atts['type'] );
     $limit = max( 1, min( 100, intval( $atts['limit'] ) ) );
     if ( $type !== '' ) {
-        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT title_message, url, date_from FROM {$table} WHERE item_type = %s ORDER BY COALESCE(date_from, '9999-12-31') ASC, id ASC LIMIT %d", $type, $limit ), ARRAY_A );
+        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT title_message, url, date_from, date_to, location, item_type FROM {$table} WHERE item_type = %s ORDER BY COALESCE(date_from, '9999-12-31') ASC, id ASC LIMIT %d", $type, $limit ), ARRAY_A );
     } else {
-        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT title_message, url, date_from FROM {$table} WHERE item_type IN ('event','training','holiday','custom') ORDER BY COALESCE(date_from, '9999-12-31') ASC, id ASC LIMIT %d", $limit ), ARRAY_A );
+        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT title_message, url, date_from, date_to, location, item_type FROM {$table} WHERE item_type IN ('event','training','holiday','custom') ORDER BY COALESCE(date_from, '9999-12-31') ASC, id ASC LIMIT %d", $limit ), ARRAY_A );
     }
     if ( ! $rows ) {
         return '<p class="no-events">No events found.</p>';
@@ -815,6 +815,33 @@ function cbc_ca_events_list_shortcode( $atts ) {
         $out .= '</li>';
     }
     $out .= '</ul>';
+
+    $events = array();
+    foreach ( $rows as $row ) {
+        if ( ( $row['item_type'] ?? '' ) === 'holiday' ) {
+            continue;
+        }
+        $event = array(
+            '@type'       => 'Event',
+            'name'        => wp_strip_all_tags( (string) ( $row['title_message'] ?? '' ) ),
+            'eventStatus' => 'https://schema.org/EventScheduled',
+        );
+        if ( ! empty( $row['date_from'] ) && $row['date_from'] !== '0000-00-00' ) {
+            $event['startDate'] = $row['date_from'];
+        }
+        if ( ! empty( $row['date_to'] ) && $row['date_to'] !== '0000-00-00' ) {
+            $event['endDate'] = $row['date_to'];
+        }
+        $loc = trim( (string) ( $row['location'] ?? '' ) );
+        if ( $loc !== '' ) {
+            $event['location'] = array( '@type' => 'Place', 'name' => $loc );
+        }
+        $events[] = $event;
+    }
+    if ( $events ) {
+        $out .= '<script type="application/ld+json">' . wp_json_encode( array( '@context' => 'https://schema.org', '@graph' => $events ) ) . '</script>';
+    }
+
     return $out;
 }
 add_shortcode( 'cbc_events_list', 'cbc_ca_events_list_shortcode' );
