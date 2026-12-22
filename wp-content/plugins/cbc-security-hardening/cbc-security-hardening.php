@@ -215,12 +215,12 @@ class CBC_Security_Hardening {
 
 		$csp_parts = array(
 			"default-src 'self'",
-			"script-src 'self' 'unsafe-inline' 'unsafe-eval' https://gwhs.i.gov.ph https://www.googletagmanager.com https://www.google-analytics.com https://www.google.com https://www.gstatic.com https://accounts.google.com",
-			"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+			"script-src 'self' 'unsafe-inline' 'unsafe-eval' https://gwhs.i.gov.ph https://onecbc.philrice.gov.ph https://www.googletagmanager.com https://www.google-analytics.com https://www.google.com https://www.gstatic.com https://accounts.google.com",
+			"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://accounts.google.com",
 			"img-src 'self' data: https://www.google-analytics.com https://www.googletagmanager.com https:",
 			"font-src 'self' https://fonts.gstatic.com data:",
-			"connect-src 'self' https://api.openai.com https://openrouter.ai https://gwhs.i.gov.ph https://www.google-analytics.com https://www.googletagmanager.com https://www.google.com https://www.gstatic.com https://accounts.google.com",
-			"frame-src 'self' https://www.google.com https://www.youtube.com https://accounts.google.com",
+			"connect-src 'self' https://api.openai.com https://openrouter.ai https://gwhs.i.gov.ph https://onecbc.philrice.gov.ph https://www.google-analytics.com https://www.googletagmanager.com https://www.google.com https://www.gstatic.com https://accounts.google.com",
+			"frame-src 'self' https://www.google.com https://www.youtube.com https://accounts.google.com https://onecbc.philrice.gov.ph",
 			"worker-src 'self' blob:",
 			"object-src 'none'",
 			"base-uri 'self'",
