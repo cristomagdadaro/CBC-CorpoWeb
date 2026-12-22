@@ -56,11 +56,12 @@ class WP_Dependencies {
 	/**
 	 * An array of additional arguments passed when a handle is registered.
 	 *
-	 * Arguments are appended to the item query string.
+	 * The keys are dependency handles and the values are query strings which are appended to the item URL's query
+	 * string, after the `ver` if provided.
 	 *
 	 * @since 2.6.0
 	 *
-	 * @var array
+	 * @var array<string, string>
 	 */
 	public $args = array();
 
@@ -91,7 +92,7 @@ class WP_Dependencies {
 	 *
 	 * @since 5.4.0
 	 *
-	 * @var array
+	 * @var ?array<string, true>
 	 */
 	private $all_queued_deps;
 
@@ -100,7 +101,7 @@ class WP_Dependencies {
 	 *
 	 * @since 5.9.0
 	 *
-	 * @var array
+	 * @var array<string, string|null>
 	 */
 	private $queued_before_register = array();
 
@@ -315,7 +316,7 @@ class WP_Dependencies {
 		}
 		if ( 'conditional' === $key && '_required-conditional-dependency_' !== $value ) {
 			_deprecated_argument(
-				'WP_Dependencies->add_data()',
+				'WP_Dependencies::add_data()',
 				'6.9.0',
 				__( 'IE conditional comments are ignored by all supported browsers.' )
 			);
@@ -471,15 +472,22 @@ class WP_Dependencies {
 	 * @param string $handle Name of the item. Should be unique.
 	 * @param string $status Optional. Status of the item to query. Default 'registered'.
 	 * @return bool|_WP_Dependency Found, or object Item data.
+	 *
+	 * @phpstan-return (
+	 *     $handle is not non-empty-string
+	 *         ? false
+	 *         : (
+	 *             $status is not 'registered'|'scripts'|'enqueued'|'queue'|'to_do'|'to_print'|'done'|'printed'
+	 *                 ? false
+	 *                 : ( $status is 'registered'|'scripts' ? _WP_Dependency|false : bool )
+	 *         )
+	 * )
 	 */
 	public function query( $handle, $status = 'registered' ) {
 		switch ( $status ) {
 			case 'registered':
 			case 'scripts': // Back compat.
-				if ( isset( $this->registered[ $handle ] ) ) {
-					return $this->registered[ $handle ];
-				}
-				return false;
+				return $this->registered[ $handle ] ?? false;
 
 			case 'enqueued':
 			case 'queue': // Back compat.
@@ -526,19 +534,19 @@ class WP_Dependencies {
 	 * Get etag header for cache validation.
 	 *
 	 * @since 6.7.0
+	 * @deprecated 7.2.0 Scripts and styles are no longer concatenated by load-scripts.php or load-styles.php.
 	 *
 	 * @global string $wp_version The WordPress version string.
 	 *
 	 * @param string[] $load Array of script or style handles to load.
 	 * @return string Etag header.
+	 *
+	 * @phpstan-return non-falsy-string
 	 */
 	public function get_etag( $load ) {
-		/*
-		 * Note: wp_get_wp_version() is not used here, as this file can be included
-		 * via wp-admin/load-scripts.php or wp-admin/load-styles.php, in which case
-		 * wp-includes/functions.php is not loaded.
-		 */
 		global $wp_version;
+
+		_deprecated_function( __METHOD__, '7.2.0' );
 
 		$etag = "WP:{$wp_version};";
 
