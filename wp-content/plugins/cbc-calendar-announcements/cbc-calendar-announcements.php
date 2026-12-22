@@ -783,3 +783,53 @@ if ( ! function_exists('cbc_ca_filter_calendar_options') ){
     }
     add_filter( 'cbc_calendar_options', 'cbc_ca_filter_calendar_options', 10, 1 );
 }
+
+function cbc_ca_events_list_shortcode( $atts ) {
+    global $wpdb;
+    $table = cbc_ca_table_name();
+    $atts = shortcode_atts( array( 'type' => '', 'limit' => 5 ), $atts, 'cbc_events_list' );
+    $type = sanitize_text_field( $atts['type'] );
+    $limit = max( 1, min( 100, intval( $atts['limit'] ) ) );
+    if ( $type !== '' ) {
+        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT title_message, url, date_from FROM {$table} WHERE item_type = %s ORDER BY COALESCE(date_from, '9999-12-31') ASC, id ASC LIMIT %d", $type, $limit ), ARRAY_A );
+    } else {
+        $rows = $wpdb->get_results( $wpdb->prepare( "SELECT title_message, url, date_from FROM {$table} WHERE item_type IN ('event','training','holiday','custom') ORDER BY COALESCE(date_from, '9999-12-31') ASC, id ASC LIMIT %d", $limit ), ARRAY_A );
+    }
+    if ( ! $rows ) {
+        return '<p class="no-events">No events found.</p>';
+    }
+    $out = '<ul class="cbc-events-list">';
+    foreach ( $rows as $row ) {
+        $title = esc_html( (string) ( $row['title_message'] ?? '' ) );
+        $url = trim( (string) ( $row['url'] ?? '' ) );
+        $date = esc_html( (string) ( $row['date_from'] ?? '' ) );
+        $out .= '<li>';
+        if ( $url !== '' ) {
+            $out .= '<a href="' . esc_url( $url ) . '">' . $title . '</a>';
+        } else {
+            $out .= $title;
+        }
+        if ( $date !== '' && $date !== '0000-00-00' ) {
+            $out .= ' - <small>' . $date . '</small>';
+        }
+        $out .= '</li>';
+    }
+    $out .= '</ul>';
+    return $out;
+}
+add_shortcode( 'cbc_events_list', 'cbc_ca_events_list_shortcode' );
+
+function cbc_ca_events_section_shortcode( $atts ) {
+    $types = array( 'event' => 'Event', 'training' => 'Training', 'holiday' => 'Holiday' );
+    $out = '<div class="cbc-events-sections">';
+    foreach ( $types as $slug => $label ) {
+        $inner = do_shortcode( '[cbc_events_list type="' . $slug . '" limit="5"]' );
+        if ( strpos( $inner, 'no-events' ) !== false ) {
+            continue;
+        }
+        $out .= '<section class="cbc-events-group cbc-events-' . esc_attr( $slug ) . '"><h3>' . esc_html( $label ) . '</h3>' . $inner . '</section>';
+    }
+    $out .= '</div>';
+    return $out;
+}
+add_shortcode( 'cbc_events_section', 'cbc_ca_events_section_shortcode' );

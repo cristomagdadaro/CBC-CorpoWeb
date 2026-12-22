@@ -18,6 +18,7 @@ class CBC_Security_Hardening {
 	public static function init() {
 		// Headers
 		add_action( 'send_headers', array( __CLASS__, 'send_security_headers' ) );
+		add_action( 'login_enqueue_scripts', array( __CLASS__, 'send_security_headers' ) );
 		add_filter( 'wp_headers', array( __CLASS__, 'remove_pingback_headers' ) );
 
 		// XML-RPC hardening
@@ -48,7 +49,6 @@ class CBC_Security_Hardening {
 					return array(
 						'status' => 'ok',
 						'timestamp' => time(),
-						'wp_version' => get_bloginfo( 'version' ),
 					);
 				},
 			) );
@@ -199,7 +199,7 @@ class CBC_Security_Hardening {
 		$local_dev = self::is_dev_or_local();
 
 		// HSTS only on HTTPS
-		if ( ! $local_dev && is_ssl() ) {
+		if ( ! $local_dev && ( is_ssl() || ( isset( $_SERVER['HTTP_X_FORWARDED_PROTO'] ) && 'https' === $_SERVER['HTTP_X_FORWARDED_PROTO'] ) ) ) {
 			header( 'Strict-Transport-Security: max-age=31536000; includeSubDomains; preload' );
 		}
 
@@ -227,14 +227,14 @@ class CBC_Security_Hardening {
 			"form-action 'self' https://www.google.com https://accounts.google.com",
 		);
 
-		if ( defined( 'CBC_CSP_ENFORCE' ) && CBC_CSP_ENFORCE ) {
-			$csp_parts[] = 'upgrade-insecure-requests';
+		if ( ! defined( 'CBC_CSP_ENFORCE' ) || CBC_CSP_ENFORCE ) {
+					$csp_parts[] = 'upgrade-insecure-requests';
 		}
 
 		$csp = implode( '; ', $csp_parts );
 
-		if ( defined( 'CBC_CSP_ENFORCE' ) && CBC_CSP_ENFORCE ) {
-			header( 'Content-Security-Policy: ' . $csp );
+		if ( ! defined( 'CBC_CSP_ENFORCE' ) || CBC_CSP_ENFORCE ) {
+					header( 'Content-Security-Policy: ' . $csp );
 		} else {
 			header( 'Content-Security-Policy-Report-Only: ' . $csp );
 		}
@@ -361,7 +361,11 @@ class CBC_Security_Hardening {
 	}
 
 	private static function verify_recaptcha_response( $token ) {
-		$secret = CBC_AI_RECAPTCHA_SECRET;
+			if ( function_exists( 'cbc_recaptcha_verify' ) ) {
+				return (bool) cbc_recaptcha_verify( $token );
+			}
+
+			$secret = CBC_AI_RECAPTCHA_SECRET;
 		$response = wp_remote_post( 'https://www.google.com/recaptcha/api/siteverify', array(
 			'body' => array(
 				'secret'   => $secret,

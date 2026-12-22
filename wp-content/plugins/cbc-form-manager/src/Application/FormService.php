@@ -37,6 +37,22 @@ class FormService
 
         add_action('wp_ajax_cbc_form_submit', [$this, 'ajaxSubmit']);
         add_action('wp_ajax_nopriv_cbc_form_submit', [$this, 'ajaxSubmit']);
+
+        add_shortcode('cbc_client_engagement_page', function ($attrs = [], $content = '', $tag = '') {
+            $sections = [
+                'cbc_appointment_form' => 'Book an Appointment',
+                'cbc_feedback_form' => 'Send Feedback',
+                'cbc_internship_form' => 'Internship Application',
+            ];
+            $out = '<div class="cbc-client-engagement-page">';
+            foreach ($sections as $sc => $heading) {
+                if (!isset($this->formsByShortcode[$sc])) { continue; }
+                $slug = str_replace(['_form', '_'], ['', '-'], $sc);
+                $out .= '<section class="cbc-section ' . esc_attr($slug) . '"><h2>' . esc_html($heading) . '</h2>' . do_shortcode('[' . $sc . ']') . '</section>';
+            }
+            $out .= '</div>';
+            return $out;
+        });
     }
 
     private function handleShortcode(FormModuleInterface $module, array $attrs): string
@@ -104,6 +120,15 @@ class FormService
         if (!$module) {
             wp_send_json_error(['message' => __('Unknown form.', 'cbc-form-manager')]);
         }
+
+        $rl_identity = is_user_logged_in() ? 'u' . get_current_user_id() : 'ip' . (isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '0.0.0.0');
+        $rl_key = 'cbc_fm_rl_' . md5($rl_identity . '_' . $module->key());
+        $rl_limit = is_user_logged_in() ? 30 : 10;
+        $rl_count = (int) get_transient($rl_key);
+        if ($rl_count >= $rl_limit) {
+            wp_send_json_error(['message' => __('Too many submissions. Please try again later.', 'cbc-form-manager')]);
+        }
+        set_transient($rl_key, $rl_count + 1, HOUR_IN_SECONDS);
 
         $override = apply_filters('cbc_form_manager/ajax_handle', null, $module);
         $override = apply_filters('cbc_form_manager/ajax_handle/' . $module->key(), $override, $module);

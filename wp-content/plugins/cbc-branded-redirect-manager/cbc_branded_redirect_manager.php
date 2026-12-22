@@ -186,7 +186,18 @@ class BRM_Plugin {
             $target = home_url( $target );
         }
 
-        return esc_url_raw( $target, array( 'http', 'https' ) );
+        $target = esc_url_raw( $target, array( 'http', 'https' ) );
+
+        $parsed = wp_parse_url( $target );
+        if ( ! empty( $parsed['scheme'] ) && strtolower( $parsed['scheme'] ) === 'http' ) {
+            $host = isset( $parsed['host'] ) ? strtolower( $parsed['host'] ) : '';
+            $local_hosts = array( 'localhost', '127.0.0.1', '::1', '[::1]' );
+            if ( ! in_array( $host, $local_hosts, true ) ) {
+                $target = preg_replace( '#^http://#i', 'https://', $target );
+            }
+        }
+
+        return $target;
     }
 
     /* Admin menu, pages, and settings */
@@ -567,6 +578,16 @@ class BRM_Plugin {
             $rate_count = get_transient( $rate_limit_key );
             if ( $rate_count >= 5 ) {
                 wp_send_json_error( array( 'message' => 'Rate limit reached. You can create 5 links per hour.' ) );
+            }
+            set_transient( $rate_limit_key, ( $rate_count ?: 0 ) + 1, HOUR_IN_SECONDS );
+        }
+
+        if ( ! $is_admin_submission && ! is_user_logged_in() ) {
+            $ip = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+            $rate_limit_key = 'brm_public_rate_ip_' . md5( $ip );
+            $rate_count = get_transient( $rate_limit_key );
+            if ( $rate_count >= 10 ) {
+                wp_send_json_error( array( 'message' => 'Rate limit reached. Please try again later.' ) );
             }
             set_transient( $rate_limit_key, ( $rate_count ?: 0 ) + 1, HOUR_IN_SECONDS );
         }
